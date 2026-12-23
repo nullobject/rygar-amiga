@@ -18,7 +18,7 @@ typedef long s32;
 #define IMAGE 0x30000  /* the middle of the Z80's address space, see transz80.py */
 #define GFX 0x38000    /* characters, foreground, background and sprites as in the ROMs */
 #define WORK 0xa0000
-#define VARS 0xed000     /* the variables, see link.ld; stacks from fd000 */
+#define VARS 0xec800     /* the variables, see link.ld; stacks from fd000 */
 
 #define GFX_CHAR ((const u8 *)GFX)
 #define GFX_FG (GFX_CHAR + 0x8000)
@@ -39,7 +39,8 @@ extern volatile u16 vblanks;
 extern volatile u8 key_down[128];
 void game_boot(void);
 void game_tick_c(void);
-u16 diff_words(const u8 *now, u8 *shadow, u16 *list); /* 1K: offsets of the words that changed */
+u16 sprite_list(const u8 *end, u32 n, const u8 **list); /* those of n entries that are on, last to first */
+u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs); /* offsets of the words that changed */
 
 /* an 8 x 8 tile of a sprite: t has the plane bits of two pixels for each byte value. Three
  * planes bpr bytes apart to dst, the mask three times to dst + mask; flip bit 0 x, bit 1 y */

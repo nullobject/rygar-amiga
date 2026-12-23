@@ -4,7 +4,7 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list
 	xdef	read_r,sound_out
 	xref	_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
 
@@ -86,7 +86,7 @@ sound_out:
 	move.w	(sp)+,ccr
 	rts
 
-; u16 diff_words(const u8 *now, u8 *shadow, u16 *list)
+; u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs)
 _diff_words:
 	movem.l	d2-d3/a2-a3,-(sp)
 	move.l	20(sp),a0
@@ -94,7 +94,8 @@ _diff_words:
 	move.l	28(sp),a2
 	move.l	a0,a3
 	moveq	#0,d0
-	move.w	#255,d1
+	move.l	32(sp),d1
+	subq.w	#1,d1
 .next:	cmpm.l	(a0)+,(a1)+
 	dbne	d1,.next
 	beq.s	.end
@@ -117,6 +118,26 @@ _diff_words:
 	addq.w	#1,d0
 .go:	dbra	d1,.next
 .end:	movem.l	(sp)+,d2-d3/a2-a3
+	rts
+
+; u16 sprite_list(const u8 *end, u32 n, const u8 **list)
+_sprite_list:
+	move.l	4(sp),a0
+	move.l	8(sp),d1
+	move.l	12(sp),a1
+	move.l	d2,-(sp)
+	move.l	a1,d2
+	subq.w	#1,d1
+.next:	subq.l	#8,a0
+	btst	#2,(a0)
+	dbne	d1,.next
+	beq.s	.end
+	move.l	a0,(a1)+
+	dbra	d1,.next
+.end:	move.l	a1,d0
+	sub.l	d2,d0
+	lsr.w	#2,d0
+	move.l	(sp)+,d2
 	rts
 
 ; void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip): see hw.h

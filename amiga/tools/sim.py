@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs build/rygar.bin on a bare 68000 with just enough of an Amiga around it: a blitter
-that takes no time, the copper, dual playfield and sprites as the engine uses them.
+that is done at once but looks busy for about as long as it takes, the copper, dual playfield and sprites as the engine uses them.
 For looking at pictures next to the arcade's, and for finding out where the time goes.
 
 usage: sim.py romdir pictures out.png [first [every]] [--demo N] [--profile]
@@ -14,6 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, '..', 'build')
 FRAME = 141867                                  # cycles in a 50 Hz frame
 
+LINE = 454
+SLICE = 256                                     # cycles between looks at the blitter
+
 
 class Sim:
     def __init__(self, romdir):
@@ -26,6 +29,7 @@ class Sim:
         self.mem, self.cpu = self.m.mem, self.m.cpu
         self.reg = collections.defaultdict(int)
         self.cycles, self.pictures, self.on_picture, self.blits = 0, 0, None, []
+        self.at, self.busy = 0, 0              # cycles into the frame, memory cycles the blitter still needs
         self.joy, self.fire, self.button2 = 0, False, False
         r = lambda a: self.read(a & 0x1fe)
         self.mem.set_special_range_read_funcs(0xdf0000, 1, lambda a: self.read(a & 0x1fe) >> (0 if a & 1 else 8) & 255, r,
@@ -47,7 +51,10 @@ class Sim:
     def read(self, r):
         if r == 0x0c: return self.joy
         if r == 0x16: return 0xbfff if self.button2 else 0xffff
-        if r == 6: return self.cycles >> 3 & 0xffff
+        if r == 2: return 0x4000 if self.busy > 0 else 0
+        line = int(self.at) // LINE
+        if r == 4: return line >> 8
+        if r == 6: return (line & 255) << 8
         return 0
 
     def ptr(self, r): return (self.reg[r] << 16 | self.reg[r + 2]) & 0xffffe
@@ -64,6 +71,7 @@ class Sim:
         g = self.reg
         h, w = g[0x58] >> 6 or 1024, g[0x58] & 63 or 64
         self.blits.append((h, w, bin(g[0x40] >> 8 & 15).count('1')))
+        self.busy += h * w * self.blits[-1][2]
         def rows(p, mod): return p + np.arange(h)[:, None] * (2 * w + (mod ^ 0x8000) - 0x8000) + np.arange(w)[None, :] * 2
         def fetch(p, mod):
             a = rows(p, mod); lo = int(a.min()); hi = int(a.max()) + 2
@@ -135,9 +143,15 @@ class Sim:
     def run(self, frames, prof=None):
         v = self.sym['_vblanks']
         for _ in range(frames):
-            if prof is None: self.cpu.execute(FRAME)
-            else:
-                for _ in range(FRAME // 200): c = self.cpu.execute(200).cycles; prof[self.cpu.r_pc()] += c
+            self.at = 0
+            while self.at < FRAME:
+                c = self.cpu.execute(SLICE).cycles
+                if prof is not None: prof[self.cpu.r_pc()] += c
+                # six bitplanes take half of the memory cycles, the blitter most of the others
+                shown = 58 <= self.at // LINE < 242
+                t = c * (1.25 if shown else 1) * (1.4 if self.busy > 0 else 1)
+                self.busy = max(0, self.busy - t / 2 * (.4 if shown else .7))
+                self.at += t
             self.cycles += FRAME
             self.vblank()
 
