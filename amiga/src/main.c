@@ -75,7 +75,7 @@ static u8 overlay_new;
 #define WAIT_BLIT() do { (void)HR(2); while (HR(2) & 0x4000) ; } while (0)
 
 #ifdef SHOW_RATE
-/* bars over the HUD: pictures a second, 8 pixels each, then the raster lines, 4 a pixel, that the
+/* bars over the HUD: pictures a second, 8 pixels each, then with 2 the raster lines, 4 a pixel, that the
  * parts of the last picture took */
 static u16 times[8], ntimes;
 static u8 *hud;
@@ -92,9 +92,11 @@ static void show_times(void) {
   count++;
   if ((u16)(vblanks - second) >= 50) { second = vblanks; shown = count; count = 0; }
   for (i = 0; i < 32; i++) hud[i] = hud[i + 32] = i < shown ? 0x7f : 0;
+#if SHOW_RATE > 1
   for (k = 0; k < ntimes; k++)
     for (i = 0; i < 32; i++) { u8 *d = hud + (k * 2 + 2) * 128 + i; s16 w = (s16)(times[k] >> 2) - i * 8; d[0] = d[32] = w >= 8 ? 255 : w > 0 ? 0xff00 >> w : 0; d[64] = d[96] = 0; d[128] = d[160] = d[192] = d[224] = 0; }
-  ntimes = 0;
+#endif
+  ntimes = k = 0;
 }
 #else
 #define LAP()
@@ -201,6 +203,8 @@ static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
   return (const u16 *)(pool_start + l->slot[h]);
 }
 
+static u8 fg_drawn;               /* tiles went to the foreground */
+
 static u16 wrap(u32 off) {
   while (off >= RING) off -= RING;
   return off;
@@ -210,6 +214,7 @@ static u16 wrap(u32 off) {
 static void draw_cell(layer *l, u16 i, s16 c) {
   u16 row = i >> 5, off = wrap((u32)row * (16 * LINE) + c * 2), k;
   const u16 *src = tile(l, row, l->ram[i], l->ram[i + 512]);
+  if (!l->bg) fg_drawn = 1;
   for (k = 0; k < l->nbuf; k++) {
     if (off <= RING - 16 * LINE) {
       HW;
@@ -535,7 +540,7 @@ static void sprites(void) {
   const u8 *s;
   pairs = 0;
   /* the body first, then the shield: entries 56, 50, 49, 48 */
-  for (i = 0; i < 4; i++) {
+  if (!text_hides) for (i = 0; i < 4; i++) {
     static const u8 order[4] = {56, 50, 49, 48};
     s = SPRITE_RAM + order[i] * 8;
     if ((s[0] & 4) && !(s[3] & 15) && (s[2] & 3) < 3 && s[4] < 224 && !(s[3] & 0x20)) {
@@ -641,10 +646,19 @@ static void draw_hud_cell(u16 r, u16 c) {
   }
 }
 
-static u16 text_age;             /* pictures since the text changed */
+/* Screens with much text and nothing else over the foreground keep it in both buffers and
+ * only draw the characters that change: still is set, and pend lists them for each buffer. */
+static u8 still;
+static u16 pend[2][800], npend[2];
 
-/* marks what changed in the text memory; returns whether text over the playfield did */
-static u16 scan_text(void) {
+static void pend_cell(u16 i) {
+  u16 b;
+  if (!(i & 31) || (i & 31) == 31) return;
+  for (b = 0; b < 2; b++) if (npend[b] < 800) pend[b][npend[b]++] = i;
+}
+
+/* marks what changed in the text memory */
+static void scan_text(void) {
   static u16 changed[512];
   u16 half, k, n;
   for (half = 0; half < 2; half++) {
@@ -653,11 +667,36 @@ static u16 scan_text(void) {
       u16 row = changed[k] >> 5;
       s16 h = hud_row(row);
       if (h >= 0) hud_dirty[h][changed[k] & 31] = hud_dirty[h][(changed[k] & 31) + 1] = 1;
-      else overlay_new = 1;
+      else if (row >= 5 && row < 28) { overlay_new = 1; if (still) pend_cell(changed[k] & ~1), pend_cell(changed[k] | 1); }
     }
   }
-  if (overlay_new) text_age = 0;
-  return overlay_new;
+}
+
+static void draw_char(u16 i) {
+  u16 code = TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8;
+  if (!char_blank[code]) draw_bob(bob(K_TEXT, code, 0, TEXT_RAM[i + 0x400] >> 4, 0), 0, (i & 31) << 3, i >> 5 << 3);
+}
+
+static void draw_pending(void) {
+  const u16 *p = pend[back];
+  u16 n = npend[back], k;
+  while (n) {
+    u16 part = n > 300 ? 300 : n;
+    for (k = 0; k < part; k++) {        /* take the old ones off */
+      rect *r = &dirty[back][k];
+      u16 x = ((p[k] & 31) << 3) + ((u16)fg.x & 15), off;
+      off = line_off[((p[k] >> 5 << 3) + fg.y - FIRST) & 255] + ring_x + 2 + (x >> 4 << 1);
+      if (off >= RING) off -= RING;
+      r->off = off; r->words = (x & 15) > 8 ? 2 : 1; r->rows = 24;
+    }
+    ndirty[back] = part;
+    restore_all();
+    if (!text_hides) for (k = 0; k < part; k++) draw_char(p[k]);
+    ndirty[back] = 0;
+    p += part;
+    n -= part;
+  }
+  npend[back] = 0;
 }
 
 static void text(u16 redraw) {
@@ -687,10 +726,60 @@ static void text(u16 redraw) {
     text_hides = noverlay > 400;    /* the game covers the screen with black text */
     if (text_hides) noverlay = 0;
   }
-  for (k = 0; k < noverlay; k++) {
-    i = overlay[k];
-    draw_bob(bob(K_TEXT, TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8, 0, TEXT_RAM[i + 0x400] >> 4, 0), 0, (i & 31) * 8, (i >> 5) * 8);
+  if (still) draw_pending();
+  else for (k = 0; k < noverlay; k++) draw_char(overlay[k]);
+}
+
+static u16 any_bobs(void) {
+  const u8 *s = SPRITE_RAM;
+  u16 i;
+  for (i = SLOTS; i; i--, s += 8)
+    if (s[0] & 4) {
+      s16 y = s[4] - ((s[3] & 0x20) << 3);
+      if (y < FIRST + LINES && y + (8 << (s[2] & 3)) > FIRST) return 1;
+    }
+  return 0;
+}
+
+/* both buffers become like the clean one */
+static void clean_buffers(void) {
+  HW;
+  u16 b;
+  for (b = 0; b < 2; b++) {
+    WAIT_BLIT();
+    HP(0x40) = 0x09f00000UL;
+    HP(0x44) = 0xffffffffUL;
+    HP(0x64) = 0;
+    HP(0x50) = (u32)fg.buf[2];
+    HP(0x54) = (u32)fg.buf[b];
+    HR(0x58) = 768 << 6 | ROW / 2;
+    ndirty[b] = npend[b] = 0;
   }
+}
+
+static void choose_still(u16 moved) {
+  u16 k, want = noverlay >= 20 && !moved && !any_bobs();
+  if (want == still) return;
+  still = want;
+  clean_buffers();
+  if (want) for (k = 0; k < noverlay; k++) pend_cell(overlay[k]);
+}
+
+/* the game fades some of the text's colours */
+static void follow_text_palette(void) {
+  const u16 *p = (const u16 *)PALETTE_RAM + 0x110;
+  u16 c, i, k, any = 0;
+  for (c = 17; c < 23; c++) {
+    u16 *q = pal0 + c * 16;
+    for (i = 0; i < 16; i++) {
+      u16 v = *p++;
+      v = (v << 4 & 0xff0) | (v >> 8 & 15);
+      if (v != q[i]) { q[i] = v; tab_ok[K_TEXT][c & 15] = 0; any = 1; }
+    }
+  }
+  if (!any) return;
+  flush_bobs();
+  if (still) for (k = 0; k < noverlay; k++) pend_cell(overlay[k]);
 }
 
 /* ---- the copper lists: a fixed head for the HUD's top, the playfields, and a tail
@@ -849,6 +938,8 @@ static void change_set(s16 n) {
 }
 
 static void draw(void) {
+  static s32 last_x;
+  static s16 last_y;
   u8 playing = *Z80(0xc029) & 1 && set >= 0 && !text_hides;
   u16 redraw = 0, recolour = !(++phase & 7) || !playing ? follow_palette() : 0;
   s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
@@ -856,9 +947,7 @@ static void draw(void) {
   if (!want && !pal0[0x30f]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
   if (want != set) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) flush_tiles();
-  /* a screen full of text that stays, such as the title: it is in this buffer already */
-  if (noverlay > 100 && !redraw && !recolour && text_age > 2 && !scan_text()) { copper_list(); text_age = 3; return; }
-  text_age = redraw || recolour ? 0 : text_age + 1;
+  if (!playing) follow_text_palette();
   restore_all();
   wait_blit();
   LAP();
@@ -866,6 +955,10 @@ static void draw(void) {
   update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
   LAP();
   ring_x = wrap((u32)((fg.x >> 4) - 1) * 2);
+  choose_still(redraw || fg_drawn || fg.x != last_x || fg.y != last_y);
+  fg_drawn = 0;
+  last_x = fg.x;
+  last_y = fg.y;
   sprites();
   LAP();
   text(redraw);

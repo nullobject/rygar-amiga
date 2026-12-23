@@ -4,7 +4,7 @@ SECTIONS {
   . = 0x1000;
   .text : { build/start.o(.text) *(.text*) *(.rodata*) *(.data*) }
   ASSERT(. <= 0x20000, "program too large")
-  . = 0xea000;
+  . = 0xe9000;
   .bss : { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); _end = .; }
   ASSERT(. <= 0xf8000, "too many variables")
   /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }

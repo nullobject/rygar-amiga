@@ -18,7 +18,7 @@ typedef long s32;
 #define IMAGE 0x30000  /* the middle of the Z80's address space, see transz80.py */
 #define GFX 0x38000    /* characters, foreground, background and sprites as in the ROMs */
 #define WORK 0xa0000
-#define VARS 0xea000     /* the variables, see link.ld; stacks from f8000 */
+#define VARS 0xe9000     /* the variables, see link.ld; stacks from f8000 */
 
 #define GFX_CHAR ((const u8 *)GFX)
 #define GFX_FG (GFX_CHAR + 0x8000)
