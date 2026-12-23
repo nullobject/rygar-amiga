@@ -45,7 +45,12 @@ level3:	movem.l	d0-d1/a0-a1,-(sp)
 	lea	_key_down,a0
 	not.b	d0
 	and.b	#$80,d0
+	beq.s	.up
+	addq.b	#1,d0				; bit 0 stays until inputs() has seen it
 	move.b	d0,(a0,d1.w)
+	bra.s	.sent
+.up:	and.b	#1,(a0,d1.w)
+.sent:
 	move.b	$dff006,d1
 	add.b	#3,d1
 .hold:	cmp.b	$dff006,d1
@@ -69,14 +74,16 @@ read_r:	move.b	$dff007,d0
 	move.b	d0,seed
 	and.b	#$7f,d0
 	rts
-; the game sends a sound command: d0
+; the game sends a sound command: d0. The translated code may still need the flags after it
 sound_out:
+	move.w	sr,-(sp)
 	movem.l	d0-d1/a0-a1,-(sp)
 	and.l	#$ff,d0
 	move.l	d0,-(sp)
 	jsr	_audio_command
 	addq.l	#4,sp
 	movem.l	(sp)+,d0-d1/a0-a1
+	move.w	(sp)+,ccr
 	rts
 
 ; u16 diff_words(const u8 *now, u8 *shadow, u16 *list)

@@ -580,14 +580,14 @@ static u16 part(u16 x, u16 y) { return (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (
 
 /* two pixels at once, for the sprites' colours */
 static u32 *pair_tab[16];        /* 256 each, in chip memory */
-static u8 pair_ok[16];
+static u8 pair_ok[16];           /* 0, or the kind it is for plus 1 */
 
-static const u32 *pairs_of(u16 colour) {
+static const u32 *pairs_of(u16 kind, u16 colour) {
   u32 *d = pair_tab[colour];
-  if (!pair_ok[colour]) {
-    const u32 *t = colours(K_SPR, colour);
+  if (pair_ok[colour] != kind + 1) {
+    const u32 *t = colours(kind, colour);
     u16 h, l;
-    pair_ok[colour] = 1;
+    pair_ok[colour] = kind + 1;
     for (h = 0; h < 16; h++) { u32 v = t[h] << 1; for (l = 0; l < 16; l++) *d++ = v | t[l]; }
   }
   return pair_tab[colour];
@@ -627,7 +627,7 @@ static u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
       bob_ptr[h] = d;
       if (!size) for (y = 0; y < half; y++) ((u16 *)d)[y] = 0;
       if (kind == K_SPR) {
-        const u32 *t = pairs_of(colour);
+        const u32 *t = pairs_of(K_SPR, colour);
         for (y = 0; y < tiles; y++)
           for (x = 0; x < tiles; x++)
             convert(tile8(kind, (code + part(flip & 1 ? tiles - 1 - x : x, flip & 2 ? tiles - 1 - y : y)) & 4095),
@@ -923,9 +923,32 @@ static void draw_char(u16 i) {
   if (!char_blank[code]) draw_bob(bob(K_TEXT, code, 0, TEXT_RAM[i + 0x400] >> 4, 0), 0, (i & 31) << 3, i >> 5 << 3);
 }
 
+/* A character of a still screen straight into the buffer, over what the clean one has there:
+ * the title's logo glows, which is some 250 of them again and again. 0 if it doesn't fit */
+static u16 put_char(u16 i) {
+  u8 cell[48], *m = cell + 24, *c = cell, *d;
+  const u8 *s;
+  u16 code = TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8, k, x = ((i & 31) << 3) + ((u16)fg.x & 15), off;
+  if (x & 7) return 0;
+  off = line_off[((i >> 5 << 3) + fg.y - FIRST) & 255] + ring_x + 2 + (x >> 3);
+  if (off >= RING) off -= RING;
+  if (off > RING - 24 * ROW - 2) return 0;
+  d = fg.buf[back] + off;
+  s = fg.buf[2] + off;
+  if (char_blank[code] || text_hides)
+    for (k = 24; k; k--, d += ROW, s += ROW) *d = *s;
+  else {
+    convert(tile8(K_TEXT, code), pairs_of(K_TEXT, TEXT_RAM[i + 0x400] >> 4), cell, 1, 24, 0);
+    for (k = 24; k; k--, d += ROW, s += ROW) *d = *c++ | (*s & ~*m++);
+  }
+  return 1;
+}
+
 static void draw_pending(void) {
   const u16 *p = pend[back];
   u16 n = npend[back], k;
+  if (n) wait_blit();
+  while (n && put_char(*p)) { p++; n--; }
   while (n) {
     u16 part = n > 300 ? 300 : n;
     for (k = 0; k < part; k++) {        /* take the old ones off */
@@ -1013,18 +1036,18 @@ static void choose_still(u16 moved) {
 /* the game fades some of the text's colours */
 static void follow_text_palette(void) {
   const u16 *p = (const u16 *)PALETTE_RAM + 0x110;
-  u16 c, i, k, any = 0;
+  u16 c, i, k, any = 0;           /* a bit for each colour */
   for (c = 17; c < 23; c++) {
     u16 *q = pal0 + c * 16;
     for (i = 0; i < 16; i++) {
       u16 v = *p++;
       v = (v << 4 & 0xff0) | (v >> 8 & 15);
-      if (v != q[i]) { q[i] = v; tab_ok[K_TEXT][c & 15] = 0; any = 1; }
+      if (v != q[i]) { q[i] = v; tab_ok[K_TEXT][c & 15] = 0; if (pair_ok[c & 15] == K_TEXT + 1) pair_ok[c & 15] = 0; any |= 1 << (c & 15); }
     }
   }
   if (!any) return;
   flush_bobs();
-  if (still) for (k = 0; k < noverlay; k++) pend_cell(overlay[k]);
+  if (still) for (k = 0; k < noverlay; k++) if (any >> (TEXT_RAM[overlay[k] + 0x400] >> 4) & 1) pend_cell(overlay[k]);
 }
 
 /* ---- the copper lists: a fixed head for the HUD's top, the playfields, and a tail
@@ -1289,6 +1312,7 @@ static void inputs(u16 ticks) {
   static u8 pressed, coin, start;
   u16 j = REG(0x0c);
   u8 joy = 0, but = 0, fire = !(CIAA(0) & 0x80);
+  u16 k;
   if (j & 0x200 || key_down[0x4f]) joy |= 1;
   if (j & 2 || key_down[0x4e]) joy |= 2;
   if ((j ^ j << 1) & 2 || key_down[0x4d]) joy |= 4;
@@ -1301,6 +1325,7 @@ static void inputs(u16 ticks) {
   if (fire && !pressed && !(*Z80(0xc029) & 1)) { coin = 10; start = 80; }
   pressed = fire;
   INPUTS[4] = (coin || key_down[5] ? 8 : 0) | ((start && start < 11) || key_down[1] ? 2 : 0);
+  for (k = 0; k < 32; k++) ((volatile u32 *)key_down)[k] &= 0xfefefefe; /* pressed since the last time, see start.s */
   coin = coin > ticks ? coin - ticks : 0;
   start = start > ticks ? start - ticks : 0;
 }
