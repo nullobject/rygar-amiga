@@ -30,6 +30,7 @@ typedef struct {
   u8 *ram;           /* the arcade's tilemap */
   u8 *buf[3];        /* bitmaps the tiles go to */
   u8 nbuf, bg;
+  u8 left;           /* it last moved that way */
   u16 shadow[512];   /* the tilemap as drawn */
   u16 key[1024], slot[1024]; /* converted tiles: a hash table */
 } layer;
@@ -202,6 +203,8 @@ static void flush_tiles(void) {
   pool = pool_start;
 }
 
+static u16 converted;             /* tiles so far */
+
 static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
   u16 key, h;
   code |= (attr & 3) << 8;
@@ -216,6 +219,7 @@ static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
       if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code & 1023; }
       d = pool;
       pool += 96;
+      converted++;
       l->key[h] = key;
       l->slot[h] = d - pool_start;
       for (y = 0; y < 16; y++) {
@@ -231,7 +235,7 @@ static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
   return (const u16 *)(pool_start + l->slot[h]);
 }
 
-static u8 fg_drawn;               /* tiles went to the foreground */
+static u8 fg_drawn, bg_drawn;     /* tiles went to a layer */
 
 static u16 wrap(u32 off) {
   while (off >= RING) off -= RING;
@@ -242,7 +246,7 @@ static u16 wrap(u32 off) {
 static void draw_cell(layer *l, u16 i, s16 c) {
   u16 row = i >> 5, off = wrap((u32)row * (16 * LINE) + c * 2), k;
   const u16 *src = tile(l, row, l->ram[i], l->ram[i + 512]);
-  if (!l->bg) fg_drawn = 1;
+  if (l->bg) bg_drawn = 1; else fg_drawn = 1;
   for (k = 0; k < l->nbuf; k++) {
     if (off <= RING - 16 * LINE) {
       HW;
@@ -282,6 +286,21 @@ static void repeat_start(u8 *b, u16 ring) {
   for (n = 0; n < 2 * LINE / 4; n++) *d++ = *s++;
 }
 
+/* A column of new tiles takes longer to convert than a picture has: gets those of the two
+ * columns that come into view next ready, a few in every picture */
+static void prepare(layer *l, u16 few) {
+  static s16 last[2];
+  static u8 next[2];
+  s16 c = l->left ? l->lo - 1 : l->hi + 1, step = l->left ? -1 : 1;
+  u16 n = next[l->bg], stop = converted + few;
+  if (c != last[l->bg]) { last[l->bg] = c; n = 0; }
+  for (; n < 32 && converted != stop; n++) {
+    u16 row = n & 15, i = row << 5 | ((n < 16 ? c : c + step) & 31);
+    tile(l, row, l->ram[i], l->ram[i + 512]);
+  }
+  next[l->bg] = n;
+}
+
 /* follows the arcade's scroll registers and tilemap */
 static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   static u16 changed[512];
@@ -290,6 +309,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   if (d > 255) d -= 512;
   l->sx = sx;
   l->y = (sy + FIRST) & 255;
+  if (d) l->left = d < 0;
   if (d > 100 || d < -100) redraw = 1;
   if (redraw) {
     l->x = 512 + (sx & 511);
@@ -303,6 +323,9 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
     for (e = i + 2; i < e; i++) {
       c = c0 + ((i - c0) & 31);
       if (c > l->hi) c -= 32;
+      /* the game writes over columns that are out of view: they aren't drawn any more */
+      if (c < c0) { if (c >= l->lo) l->lo = c + 1; continue; }
+      if (c > c1) { if (c <= l->hi) l->hi = c - 1; continue; }
       if (c >= l->lo && c <= l->hi) { draw_cell(l, i, c); if (l->bg) sun_stale = 1; }
     }
   }
@@ -366,7 +389,8 @@ static void restore_all(void) {
 extern u8 text_end[];            /* free memory after the program */
 static u8 *sun_buf[2], *sun_image, *sun_mask;
 static s16 sun_at[2], sun_y;     /* the first of the columns with the sun in each buffer */
-static u8 sun_on;
+static u8 sun_on, sun_drawn;
+static s16 sun_x[2];
 static const u8 *tile8(u16 kind, u16 code);
 static u16 part(u16 x, u16 y);
 
@@ -411,6 +435,9 @@ static void draw_sun(void) {
   sun_on = on;
   if (!on) return;
   if (sun_stale) { sun_stale = 0; sun_hi[0] = sun_hi[1] = -1; sun_lo[0] = sun_lo[1] = 0; }
+  if (sun_hi[back] >= 0 && sun_x[back] == bg.x) return;
+  sun_x[back] = bg.x;
+  sun_drawn = 1;
   /* columns that came into view, and those with the last sun that this one does not cover */
   for (c = c0; c <= c0 + 16; c++) {
     u16 from, rows = SUN_LINES * 3;
@@ -496,8 +523,6 @@ static void draw_sun(void) {
       for (n = 0; n < over; n += 2) *(u16 *)(to + n) = *(u16 *)(to + SUN_RING + n);
     }
   }
-  WAIT_BLIT();
-  repeat_start(to, SUN_RING);
 }
 
 /* converted bobs, by kind, code, colour and flips */
@@ -1046,13 +1071,23 @@ static u16 *colour_moves(u16 *c, const u32 *m, u16 n) {
   return (u16 *)d;
 }
 
+/* where a list has plane pointers: these change with every picture, the rest seldom */
+typedef struct { u16 *c, y, kind; } place;
+enum { FG_WRAP, BG_WRAP, SUN_WRAP, SUN_END };
+static place places[2][4];
+static u16 nplaces[2];
+typedef struct { u16 fg_y, bg_y, end[2], sun_end, hides; s16 set; } shape;
+static shape shapes[2];
+
 static void copper_list(void) {
-  u16 i, y, off[2], end[2], scroll[2], next, band, fg_band, row, fg_row, *c;
-  u32 at[2] = {0, 0};
-  u16 sun_end = 0;
+  u16 i, y, off[2], scroll[2], next, band, fg_band, row, fg_row, *c;
+  u32 at[2];
+  shape now, *old = &shapes[back];
+  place *p = places[back];
   c = cop_colours[back];
-  { const u16 *p = (const u16 *)PALETTE_RAM + 1; /* xB RG, and we need RGB */
-    for (i = 15; i; i--) { u16 v = *p++; *c = (v << 4 & 0xff0) | (v >> 8 & 15); c += 2; } }
+  { const u16 *q = (const u16 *)PALETTE_RAM + 1; /* xB RG, and we need RGB */
+    for (i = 15; i; i--) { u16 v = *q++; *c = (v << 4 & 0xff0) | (v >> 8 & 15); c += 2; } }
+  now.sun_end = 0;
   c = cop_field[back];
   for (i = 0; i < 2; i++) {
     const layer *l = i ? &bg : &fg;
@@ -1060,41 +1095,55 @@ static void copper_list(void) {
     s16 col = (s16)(l->x >> 4) - !fine;
     scroll[i] = -fine & 15;
     off[i] = wrap((u32)line_off[l->y & 255] + col * 2);
-    end[i] = ring_line(off[i]);
+    now.end[i] = ring_line(off[i]);
     at[i] = (u32)l->buf[i ? 0 : back] + off[i];
     if (i && sun_on) {
       off[1] = (u16)(col * 2 + SUN_RING) % (u16)SUN_RING;
-      sun_end = lines_left(off[1], SUN_RING);
+      now.sun_end = lines_left(off[1], SUN_RING);
       c = planes(c, 1, (u32)sun_buf[back] + off[1]);
     } else c = planes(c, i, at[i]);
   }
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
-  band = 16 - (bg.y & 15); row = (bg.y & 255) >> 4;
-  fg_band = 16 - (fg.y & 15); fg_row = (fg.y & 255) >> 4;
-  for (y = 0;;) {
-    if (y == end[0] && y) c = planes(c, 0, at[0] + line_off[y] - RING);
-    if (y && y < SUN_LINES && y == sun_end) { c = planes(c, 1, (u32)sun_buf[back] + off[1] + line_off[y] - SUN_RING); sun_end = SUN_LINES; }
-    else if (sun_end && y == SUN_LINES) { c = planes(c, 1, at[1] + line_off[y] - (y >= end[1] ? RING : 0)); sun_end = 0; }
-    else if (y == end[1] && y && !sun_end) c = planes(c, 1, at[1] + line_off[y] - RING);
-    if (!y || y == band) {
-      if (y) { band += 16; row = (row + 1) & 15; }
-      c = colour_moves(c, pen_moves[row], 8);
+  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = text_hides; now.set = set;
+  if (now.set != old->set || now.fg_y != old->fg_y || now.bg_y != old->bg_y || now.hides != old->hides
+      || now.end[0] != old->end[0] || now.end[1] != old->end[1] || now.sun_end != old->sun_end) {
+    u16 sun_end = now.sun_end;
+    *old = now;
+    band = 16 - (bg.y & 15); row = (bg.y & 255) >> 4;
+    fg_band = 16 - (fg.y & 15); fg_row = (fg.y & 255) >> 4;
+    for (y = 0;;) {
+      if (y && y == now.end[0]) { p->c = c; p->y = y; p++->kind = FG_WRAP; c += 12; }
+      if (y && y < SUN_LINES && y == sun_end) { p->c = c; p->y = y; p++->kind = SUN_WRAP; c += 12; sun_end = SUN_LINES; }
+      else if (sun_end && y == SUN_LINES) { p->c = c; p->y = y; p++->kind = SUN_END; c += 12; sun_end = 0; }
+      else if (y && y == now.end[1] && !sun_end) { p->c = c; p->y = y; p++->kind = BG_WRAP; c += 12; }
+      if (!y || y == band) {
+        if (y) { band += 16; row = (row + 1) & 15; }
+        c = colour_moves(c, pen_moves[row], 8);
+      }
+      if (!y || y == fg_band) {
+        if (y) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
+        c = colour_moves(c, fg_moves[fg_row], 7);
+      }
+      if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
+      next = band < fg_band ? band : fg_band;
+      if (now.end[0] > y && now.end[0] < next) next = now.end[0];
+      if (sun_end) { if (sun_end < next) next = sun_end; }
+      else if (now.end[1] > y && now.end[1] < next) next = now.end[1];
+      y = next;
+      if (y >= LINES) break;
+      MOVEL((PF_TOP + y - 1) << 8 | 0xd1, 0xfffe);
     }
-    if (!y || y == fg_band) {
-      if (y) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
-      c = colour_moves(c, fg_moves[fg_row], 7);
-    }
-    if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
-    next = band < fg_band ? band : fg_band;
-    if (end[0] > y && end[0] < next) next = end[0];
-    if (sun_end) { if (sun_end < next) next = sun_end; }
-    else if (end[1] > y && end[1] < next) next = end[1];
-    y = next;
-    if (y >= LINES) break;
-    MOVEL((PF_TOP + y - 1) << 8 | 0xd1, 0xfffe);
+    c = wait_line(c, PF_BOT);
+    MOVE(0x8a, 0);
+    nplaces[back] = p - places[back];
+    p = places[back];
+  } else *cop_on[back] = 0x6600;
+  for (i = nplaces[back]; i; i--, p++) {
+    u32 line = line_off[p->y];
+    if (p->kind == FG_WRAP) planes(p->c, 0, at[0] + line - RING);
+    else if (p->kind == SUN_WRAP) planes(p->c, 1, (u32)sun_buf[back] + off[1] + line - SUN_RING);
+    else planes(p->c, 1, at[1] + line - (p->y >= now.end[1] ? RING : 0));
   }
-  c = wait_line(c, PF_BOT);
-  MOVE(0x8a, 0);
 }
 
 /* ---- */
@@ -1153,8 +1202,7 @@ static void draw(void) {
   LAP();
   update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
   update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
-  wait_blit();
-  repeat_start(bg.buf[0], RING);
+  if (bg_drawn) { bg_drawn = 0; wait_blit(); repeat_start(bg.buf[0], RING); }
   if (redraw || recolour) sun_on = 0;
   draw_sun();
   LAP();
@@ -1169,7 +1217,10 @@ static void draw(void) {
   LAP();
   wait_blit();
   repeat_start(fg.buf[back], RING);
+  if (sun_drawn) { sun_drawn = 0; repeat_start(sun_buf[back], SUN_RING); }
   copper_list();
+  prepare(&fg, 4);
+  prepare(&bg, 4);
 }
 
 static void inputs(u16 ticks) {
@@ -1212,6 +1263,7 @@ int main(void) {
   for (i = 0; i < 2; i++) { sun_buf[i] = m; m += SUN_RING + 2 * LINE; }
   sun_image = m; m += SUN_LINES * SUN_WORDS * 6;
   sun_mask = m; m += SUN_LINES * SUN_WORDS * 2;
+  shapes[0].set = shapes[1].set = -2;
   fg.nbuf = 3; bg.nbuf = 1; bg.bg = 1;
   fg.ram = FG_RAM; bg.ram = BG_RAM;
   hud = m; m += 40 * 128;
