@@ -1,0 +1,7 @@
+# Arcade ROMs and everything derived from them stay out of the repository.
+roms/
+out/
+build/
+amiga/build/
+__pycache__/
+*.pyc
