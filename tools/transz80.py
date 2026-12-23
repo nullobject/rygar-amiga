@@ -118,6 +118,43 @@ class Unit:
         self.use, self.defs = u, w
 
 
+# Hot spots written by hand: at the address the code to put in, which carries on at the second
+# address with no register the arcade code still needs changed.
+NATIVE = {
+    # the sprite list's entries of enemies: 24 of 6 bytes from the first four parts of the
+    # six 48-byte objects at C589, and 19 from the 32-byte objects at C6A9; the two bytes
+    # after each stay
+    0x004B1: (0x004F4, '''
+	lea $c589-$10000(a4),a0
+	lea $e200-$10000(a4),a1
+	moveq #5,d7
+.obj:	moveq #3,d5
+.part:	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	addq.l #2,a1
+	dbra d5,.part
+	lea 24(a0),a0
+	dbra d7,.obj
+	lea $c6a9-$10000(a4),a0
+	lea $e2c0-$10000(a4),a1
+	moveq #18,d7
+.small:	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	move.b (a0)+,(a1)+
+	addq.l #2,a1
+	lea 26(a0),a0
+	dbra d7,.small
+	jbra L_004F4'''),
+}
+
+
 class Translator:
     def __init__(self, romdir):
         self.p = p = program.Program(romdir)
@@ -618,6 +655,7 @@ class Translator:
             for a, u in un.items():
                 if prev is not None and prev not in ('jump', 'ret', 'ijump') and end != a: w('\tillegal')
                 w('L_%05X:' % a)
+                if a in NATIVE: w(NATIVE[a][1].strip('\n'))
                 w('; %05X %s' % (a, '; '.join(D.text(x) for x in u.ins)))
                 for l in self.final[a]: w(l if l.endswith(':') else '\t' + l)
                 prev, end = u.last.flow, u.last.addr + u.last.n

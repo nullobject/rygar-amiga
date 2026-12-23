@@ -131,7 +131,7 @@ class Sim:
         for _ in range(frames):
             if prof is None: self.cpu.execute(FRAME)
             else:
-                for _ in range(FRAME // 200): self.cpu.execute(200); prof[self.cpu.r_pc()] += 1
+                for _ in range(FRAME // 200): c = self.cpu.execute(200).cycles; prof[self.cpu.r_pc()] += c
             self.cycles += FRAME
             self.mem.w16(v, self.mem.r16(v) + 1 & 0xffff)
 
@@ -165,13 +165,15 @@ def main():
         im.paste(Image.fromarray(p), (i % W * 260, i // W * 450)); im.paste(Image.fromarray(q), (i % W * 260, i // W * 450 + 228))
     im.save(a[2])
     if prof:
-        t = collections.Counter()
+        t, game = collections.Counter(), collections.Counter()
         for pc, c in prof.items():
             i = bisect.bisect_right(keys, pc) - 1
             nm = names[i][1] if i >= 0 else '?'
+            if nm[0] != '_': game[nm] += c
             t[nm if nm[0] == '_' and nm in C_NAMES(s) else 'game'] += c
         tot = sum(t.values()); np_ = max(1, s.pictures - first)
-        for k, c in t.most_common(25): print('%-16s %5.1f%% %8d cycles a picture' % (k, 100 * c / tot, c * 200 // np_))
+        for k, c in t.most_common(25): print('%-16s %5.1f%% %8d cycles a picture' % (k, 100 * c / tot, c // np_))
+        print('the game:', ' '.join('%s:%d' % (k, c // np_) for k, c in game.most_common(40)))
 
 
 def C_NAMES(s):
