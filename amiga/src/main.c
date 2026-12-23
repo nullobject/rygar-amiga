@@ -359,15 +359,34 @@ static void copy_clean(const rect *r, u16 k, u8 *to) {
   }
 }
 
+/* tiles that changed and are still to go to the bitmap on the screen, once that is off it */
+#define NLATE 32
+static rect late[NLATE];
+static u16 nlate;
+
 /* What changed in a map: some bytes of codes, and a while later as many of attributes, which hardly
  * ever change alone. Those are looked at if many codes did, and now and then */
 static u16 diff_map(const u8 *now, u8 *shadow, u16 *list, u16 bytes, u16 all) {
   u16 n = diff_words(now, shadow, list, bytes >> 2), m;
-  if (n <= 6 && !all) return n;         /* the clock's digits and the like */
+  if (n <= (bytes == 1024 ? 6 : 0) && !all) return n; /* of text, the clock's digits don't count */
   list += n;
   m = diff_words(now + bytes, shadow + bytes, list, bytes >> 2);
   n += m;
   for (; m; m--) *list++ += bytes;
+  return n;
+}
+
+/* The game writes a column just before it comes into view: the two at that edge, for pictures
+ * that don't look at all of the map */
+static u16 diff_edge(layer *l, s16 c, u16 *list) {
+  u16 n = 0, k, i, w;
+  for (w = 0; w < 2; w++, c++) {
+    const u16 *now = (const u16 *)(l->ram + (c & 30));
+    u16 *old = (u16 *)((u8 *)l->shadow + (c & 30));
+    if (w && (c & 1)) break;            /* both are in one word */
+    for (k = 32, i = c & 30; k; k--, now += 16, old += 16, i += 32)
+      if (*now != *old) { *old = *now; list[n++] = i; }
+  }
   return n;
 }
 
@@ -390,7 +409,8 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   } else l->x += d;
   c0 = l->x >> 4;
   c1 = c0 + 16;
-  n = redraw || (phase & 1) == l->bg ? diff_map(l->ram, (u8 *)l->shadow, changed, 512, redraw || !(phase & 6)) : 0;
+  if (redraw || (phase & 1) == l->bg) n = diff_map(l->ram, (u8 *)l->shadow, changed, 512, redraw || !(phase & 6));
+  else n = d ? diff_edge(l, l->left ? c0 : c1 - 1, changed) : 0;
   for (k = 0; k < n; k++) {
     u16 i = changed[k] & 511, e;
     if (((i - l->part) & 31) <= 1 || ((i + 1 - l->part) & 31) == 0) l->part = NO_PART;
@@ -417,8 +437,9 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
     if (!l->bg) {
       rect r;
       r.off = wrap((u32)k * (16 * LINE) + from * 2); r.words = to + 1 - from; r.rows = 48;
-      copy_clean(&r, 1, l->buf[0]);
-      copy_clean(&r, 1, l->buf[1]);
+      copy_clean(&r, 1, l->buf[back]);
+      if (nlate < NLATE) late[nlate++] = r;
+      else copy_clean(&r, 1, l->buf[back ^ 1]);
     }
   }
   if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
@@ -459,6 +480,11 @@ static void wait_blit(void) { HW; WAIT_BLIT(); }
 static void restore_all(void) {
   copy_clean(dirty[back], ndirty[back], fg.buf[back]);
   ndirty[back] = 0;
+}
+
+static void late_tiles(void) {
+  copy_clean(late, nlate, fg.buf[back]);
+  nlate = 0;
 }
 
 /* ---- the sun ----
@@ -725,7 +751,8 @@ static void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 h, s16 x,
   shift = x << 12;
   if (shift) { words++; lwm = 0; }
   if (c < first) { n = first - c; src += n * 2; words -= n; c = first; }
-  if (c + (s16)words > first + 19) { words = first + 19 - c; lwm = 0xffff; }
+  /* the last word is out of sight, but what is shifted out of it would come in at the left */
+  if (c + (s16)words > first + 19) { words = first + 19 - c; lwm = 0; }
   off = line_off[(y + fg.y - FIRST) & 255] + ring_x + ((c - first) << 1);
   if (off >= RING) off -= RING;
   if (ndirty[back] >= 320) return;
@@ -1430,6 +1457,7 @@ static void draw(void) {
   if ((redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
   if (!playing) follow_text_palette();
   restore_all();
+  late_tiles();
   wait_blit();
   LAP();
   update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
