@@ -53,7 +53,10 @@ static u8 tab_ok[5][16], tab_bg_ok[16][16];
 enum { K_FG, K_SPR, K_TEXT, K_HUD, K_HUDSPR };
 
 static u16 *copper[2];
+static u32 pen_moves[17][8];     /* this round's colours of the background, as copper moves */
+#ifndef SHOW_RATE
 static u8 *hud;
+#endif
 static u16 *spr_data[2];
 static u16 back;                 /* the buffer being drawn */
 static rect dirty[2][320];
@@ -65,6 +68,37 @@ static u32 text_shadow[512];     /* the text memory as drawn */
 static u8 char_blank[1024];
 static u16 overlay[736], noverlay;
 static u8 overlay_new;
+
+#define HW volatile u16 *hw = (volatile u16 *)0xdff000
+#define HR(o) hw[(o) >> 1]
+#define HP(o) (*(volatile u32 *)(hw + ((o) >> 1)))
+#define WAIT_BLIT() do { (void)HR(2); while (HR(2) & 0x4000) ; } while (0)
+
+#ifdef SHOW_RATE
+/* bars over the HUD: pictures a second, 8 pixels each, then the raster lines, 4 a pixel, that the
+ * parts of the last picture took */
+static u16 times[8], ntimes;
+static u8 *hud;
+#define LAP() lap()
+static u16 now_line(void) {
+  u16 v, a, b;
+  do { v = vblanks; a = *(volatile u16 *)0xdff004; b = *(volatile u16 *)0xdff006; } while (v != vblanks || a != *(volatile u16 *)0xdff004);
+  return v * 313 + ((a & 1) << 8 | b >> 8);
+}
+static void lap(void) { static u16 last; u16 t = now_line(); if (ntimes < 8) times[ntimes++] = t - last; last = t; }
+static void show_times(void) {
+  static u16 second, count, shown;
+  u16 i, k;
+  count++;
+  if ((u16)(vblanks - second) >= 50) { second = vblanks; shown = count; count = 0; }
+  for (i = 0; i < 32; i++) hud[i] = hud[i + 32] = i < shown ? 0x7f : 0;
+  for (k = 0; k < ntimes; k++)
+    for (i = 0; i < 32; i++) { u8 *d = hud + (k * 2 + 2) * 128 + i; s16 w = (s16)(times[k] >> 2) - i * 8; d[0] = d[32] = w >= 8 ? 255 : w > 0 ? 0xff00 >> w : 0; d[64] = d[96] = 0; d[128] = d[160] = d[192] = d[224] = 0; }
+  ntimes = 0;
+}
+#else
+#define LAP()
+#endif
 
 /* ---- colours ---- */
 
@@ -177,7 +211,17 @@ static void draw_cell(layer *l, u16 i, s16 c) {
   u16 row = i >> 5, off = wrap((u32)row * (16 * LINE) + c * 2), k;
   const u16 *src = tile(l, row, l->ram[i], l->ram[i + 512]);
   for (k = 0; k < l->nbuf; k++) {
-    if (off <= RING - 16 * LINE) put_tile(src, l->buf[k] + off);
+    if (off <= RING - 16 * LINE) {
+      HW;
+      u8 *d = l->buf[k] + off;
+      WAIT_BLIT();
+      HP(0x40) = 0x09f00000UL;
+      HP(0x44) = 0xffffffffUL;
+      HP(0x64) = ROW - 2;               /* the tile's lines follow each other */
+      HP(0x50) = (u32)src;
+      HP(0x54) = (u32)d;
+      HR(0x58) = 48 << 6 | 1;
+    }
     else {
       u16 o = off, n;
       for (n = 0; n < 48; n++) {
@@ -234,10 +278,6 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
 
 /* ---- blits into the front playfield ---- */
 
-#define HW volatile u16 *hw = (volatile u16 *)0xdff000
-#define HR(o) hw[(o) >> 1]
-#define HP(o) (*(volatile u32 *)(hw + ((o) >> 1)))
-#define WAIT_BLIT() do { (void)HR(2); while (HR(2) & 0x4000) ; } while (0)
 static u16 line_off[256];        /* of a line in a ring */
 static u16 ring_x;               /* of the column left of the front layer's first */
 
@@ -299,14 +339,47 @@ static const u8 *tile8(u16 kind, u16 code) { return (kind == K_TEXT ? GFX_CHAR :
 /* the 8 x 8 tile at column x, row y of a sprite */
 static u16 part(u16 x, u16 y) { return (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3; }
 
-/* size: 0-3 for 8 to 64 pixels. Rows of data, planes interleaved, then the mask in the same form */
-static u8 *bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
-  u32 key = 0x80000000UL | (u32)kind << 24 | (u32)size << 20 | (u32)colour << 16 | flip << 13 | code;
+/* two pixels at once, for the sprites' colours */
+static u32 *pair_tab[16];        /* 256 each, in chip memory */
+static u8 pair_ok[16];
+
+static const u32 *pairs_of(u16 colour) {
+  u32 *d = pair_tab[colour];
+  if (!pair_ok[colour]) {
+    const u32 *t = colours(K_SPR, colour);
+    u16 h, l;
+    pair_ok[colour] = 1;
+    for (h = 0; h < 16; h++) { u32 v = t[h] << 1; for (l = 0; l < 16; l++) *d++ = v | t[l]; }
+  }
+  return pair_tab[colour];
+}
+
+/* size: 0-3 for 8 to 64 pixels. Rows of data, planes interleaved, then the mask in the same
+ * form; box is the part that isn't empty. Returns the entry's number */
+typedef struct { u8 y, h, x, w; } box; /* lines, and words */
+static box bob_box[NBOB];
+
+static void measure(const u8 *mask, u16 size, u16 bpr, box *r) {
+  u16 lines = 8 << size, first = lines, last = 0, y, x, used = 0;
+  const u16 *m = (const u16 *)mask;
+  for (y = 0; y < lines; y++) {
+    u16 any = 0;
+    for (x = 0; x < bpr >> 1; x++) if (m[x]) { any = 1; used |= 1 << x; }
+    if (any) { if (first == lines) first = y; last = y; }
+    m += (bpr >> 1) * 3;
+  }
+  if (!used) { r->h = 0; return; }
+  for (x = 0; !(used >> x & 1); x++) ;
+  for (y = x; used >> y; y++) ;
+  r->x = x; r->w = y - x; r->y = first; r->h = last + 1 - first;
+}
+
+static u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
+  u32 key = (u32)(u16)(0x8000 | kind << 8 | size << 4 | colour) << 16 | (u16)(flip << 13 | code);
   u16 h = (code ^ code >> 6 ^ colour << 4 ^ flip << 7) & (NBOB - 1), n = 0;
   while (bob_key[h] != key) {
     if (!bob_key[h]) {
       u16 tiles = 1 << size, x, y, k, bpr = size ? tiles : 2, half = (u16)(8 << size) * 3 * bpr;
-      const u32 *t = colours(kind, colour);
       u8 *d;
       if (bob_pool + 2 * (u32)half > (u8 *)BOB_POOL_END || n > NBOB - 64) { flush_bobs(); h = code & (NBOB - 1); }
       d = bob_pool;
@@ -314,42 +387,53 @@ static u8 *bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
       bob_key[h] = key;
       bob_ptr[h] = d;
       if (!size) for (y = 0; y < half; y++) ((u16 *)d)[y] = 0;
-      for (y = 0; y < tiles; y++)
-        for (x = 0; x < tiles; x++) {
-          const u8 *s = tile8(kind, (code + part(flip & 1 ? tiles - 1 - x : x, flip & 2 ? tiles - 1 - y : y)) & 4095);
-          u8 *o = d + y * 24 * bpr + x, *m = o + half;
-          s16 step = 4;
-          if (flip & 2) { s += 28; step = -4; }
-          for (k = 0; k < 8; k++) {
-            u32 v = flip & 1 ? eight_flipped(s, t) : eight(s, t);
-            s += step;
-            o[0] = v >> 24; o[bpr] = v >> 16; o[2 * bpr] = v >> 8;
-            m[0] = m[bpr] = m[2 * bpr] = v;
-            o += 3 * bpr; m += 3 * bpr;
-          }
+      if (kind == K_SPR) {
+        const u32 *t = pairs_of(colour);
+        for (y = 0; y < tiles; y++)
+          for (x = 0; x < tiles; x++)
+            convert(tile8(kind, (code + part(flip & 1 ? tiles - 1 - x : x, flip & 2 ? tiles - 1 - y : y)) & 4095),
+                    t, d + y * 24 * bpr + x, bpr, half, flip);
+      } else {
+        const u32 *t = colours(kind, colour);
+        const u8 *s = tile8(kind, code);
+        u8 *o = d, *m = d + half;
+        for (k = 0; k < 8; k++, s += 4) {
+          u32 v = eight(s, t);
+          o[0] = v >> 24; o[2] = v >> 16; o[4] = v >> 8;
+          m[0] = m[2] = m[4] = v;
+          o += 6; m += 6;
         }
-      return d;
+      }
+      measure(d + half, size, bpr, &bob_box[h]);
+      return h;
     }
     h = (h + 1) & (NBOB - 1);
     n++;
   }
-  return bob_ptr[h];
+  return h;
 }
 
 /* draws a bob with its corner at arcade screen position (x, y) */
-static void draw_bob(const u8 *src, u16 size, s16 x, s16 y) {
+static void draw_bob(u16 which, u16 size, s16 x, s16 y) {
   HW;
-  u16 h = 8 << size, sh = size ? size : 1, bpr = 1 << sh, words = (bpr >> 1) + 1, rows, off, shift, lwm = 0, half = (h * 3) << sh, n;
+  const box *z = &bob_box[which];
+  const u8 *src = bob_ptr[which];
+  u16 h = z->h, sh = size ? size : 1, bpr = 1 << sh, words = z->w, rows, off, shift, lwm = 0xffff, half = (u16)(24 << size) << sh, n;
   s16 c, first = (s16)(fg.x >> 4) - 1;
   u8 *to = fg.buf[back];
   rect *r;
-  if (x <= -(s16)h || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST) return;
+  if (!h) return;
+  src += ((z->y * 3) << sh) + z->x * 2;
+  y += z->y;
+  x += z->x << 4;
+  if (x <= -(s16)(words << 4) || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST) return;
   if (y < FIRST) { n = FIRST - y; src += (n * 3) << sh; h -= n; y = FIRST; }
   if (y + h > FIRST + LINES) h = FIRST + LINES - y;
   rows = h * 3;
   x += (u16)fg.x & 15;
   c = first + 1 + (x >> 4);
   shift = x << 12;
+  if (shift) { words++; lwm = 0; }
   if (c < first) { n = first - c; src += n * 2; words -= n; c = first; }
   if (c + (s16)words > first + 19) { words = first + 19 - c; lwm = 0xffff; }
   off = line_off[(y + fg.y - FIRST) & 255] + ring_x + ((c - first) << 1);
@@ -361,14 +445,15 @@ static void draw_bob(const u8 *src, u16 size, s16 x, s16 y) {
   if (off > RING - 192 * ROW) { u16 left = rows_left(off); if (n > left) n = left; }
   for (;;) {
     u8 *d = to + off;
+    u16 to_mod = ROW - words * 2, mod = bpr - words * 2;
     WAIT_BLIT();
     HR(0x40) = shift | 0x0fca;
     HR(0x42) = shift;
     HP(0x44) = 0xffff0000UL | lwm;
-    HR(0x60) = ROW - words * 2;
-    HR(0x62) = bpr - words * 2;
-    HR(0x64) = bpr - words * 2;
-    HR(0x66) = ROW - words * 2;
+    HR(0x60) = to_mod;
+    HR(0x62) = mod;
+    HR(0x64) = mod;
+    HR(0x66) = to_mod;
     HP(0x48) = (u32)d;
     HP(0x4c) = (u32)src;
     HP(0x50) = (u32)(src + half);
@@ -467,10 +552,11 @@ static void sprites(void) {
     a[0] = a[1] = a[SPR_WORDS / 2] = a[SPR_WORDS / 2 + 1] = 0;
     pairs++;
   }
-  for (i = SLOTS; i-- > 0; ) {
+  for (i = SLOTS, s = SPRITE_RAM + SLOTS * 8; i; ) {
     u16 size, code;
     s16 y;
-    s = SPRITE_RAM + i * 8;
+    i--;
+    s -= 8;
     if (!(s[0] & 4)) continue;
     y = s[4] - ((s[3] & 0x20) << 3);
     if (y >= FIRST + LINES) continue;
@@ -503,6 +589,9 @@ static void mark_hud(const u8 *s) {
 }
 
 static void draw_hud_cell(u16 r, u16 c) {
+#ifdef SHOW_RATE
+  if (r < 3) return;
+#endif
   u16 row = r < 3 ? r + 2 : r + 25, i = row * 32 + c, y, x, k;
   u8 at = TEXT_RAM[i + 0x400], *d = hud + r * 8 * 128 + c;
   const u8 *s = GFX_CHAR + (u32)(TEXT_RAM[i] | (at & 3) << 8) * 32;
@@ -575,7 +664,7 @@ static void text(u16 redraw) {
   u16 k, n, i, r, c;
   if (redraw || phase & 1) scan_text();
   if (redraw) for (r = 0; r < 5; r++) for (c = 0; c < 32; c++) hud_dirty[r][c] = 1;
-  for (i = 0; i < 27; i++) {
+  if (redraw || !(phase & 1)) for (i = 0; i < 27; i++) {
     const u32 *s = (const u32 *)(SPRITE_RAM + (i < 26 ? i : 57) * 8);
     u32 *o = (u32 *)hud_list[i];
     if (s[0] != o[0] || s[1] != o[1]) {
@@ -604,95 +693,124 @@ static void text(u16 redraw) {
   }
 }
 
-/* ---- the copper list ---- */
+/* ---- the copper lists: a fixed head for the HUD's top, the playfields, and a tail
+ * common to both for the bottom ---- */
 
-static u16 *cop;
-#define MOVE(r, v) (*cop++ = (r), *cop++ = (v))
+static u16 *cop_colours[2], *cop_field[2], *cop_tail;
+#define MOVE(r, v) (*c++ = (r), *c++ = (v))
+#define MOVEL(r, v) (*(u32 *)c = (u32)(r) << 16 | (u16)(v), c += 2)
 
-static void wait_line(u16 l) {
-  static u16 last;
-  if (l >= 256 && last < 256) { *cop++ = 0xffdf; *cop++ = 0xfffe; }
-  *cop++ = l << 8 | 1; *cop++ = 0xff00;
-  last = l;
+static u16 *wait_line(u16 *c, u16 l) {
+  *c++ = l << 8 | 1; *c++ = 0xff00;
+  return c;
 }
 
-static void planes(u16 reg, const u8 *p, u16 n, u16 step) {
-  while (n--) {
-    MOVE(reg, (u32)p >> 16); MOVE(reg + 2, (u32)p);
-    p += ROW; reg += step;
+static u16 *hud_planes(u16 *c, const u8 *p) {
+  u16 i;
+  MOVE(0x108, 128 - 32); MOVE(0x10a, 128 - 32); MOVE(0x102, 0);
+  MOVE(0x92, 0x48); MOVE(0x94, 0xc0);
+  MOVE(0x8e, TOP << 8 | 0xa1); MOVE(0x90, ((PF_BOT + 18) & 255) << 8 | 0xa1);
+  for (i = 0; i < 4; i++, p += 32) { MOVE(0xe0 + i * 4, (u32)p >> 16); MOVE(0xe2 + i * 4, (u32)p); }
+  return c;
+}
+
+static u16 *fixed_copper(u16 *list) {
+  u16 b, i, *c;
+  cop_tail = c = list;
+  MOVE(0x100, 0x0200);
+  for (i = 0; i < 16; i++) MOVE(0x180 + i * 2, HUD_PENS[i]);
+  c = hud_planes(c, hud + 24 * 128);
+#if PF_BOT + 2 >= 256
+  *c++ = 0xffdf; *c++ = 0xfffe;
+#endif
+  c = wait_line(c, PF_BOT + 2);
+  MOVE(0x100, 0x4200);
+#if PF_BOT + 2 < 256
+  *c++ = 0xffdf; *c++ = 0xfffe;
+#endif
+  c = wait_line(c, PF_BOT + 18);
+  MOVE(0x100, 0x0200);
+  *c++ = 0xffff; *c++ = 0xfffe;
+  for (b = 0; b < 2; b++) {
+    copper[b] = c;
+    for (i = 0; i < 8; i++) {
+      u32 p = (u32)(spr_data[b] + (i >> 1) * SPR_WORDS + (i & 1) * (SPR_WORDS / 2));
+      MOVE(0x120 + i * 4, p >> 16); MOVE(0x122 + i * 4, p);
+    }
+    for (i = 0; i < 16; i++) MOVE(0x180 + i * 2, HUD_PENS[i]);
+    cop_colours[b] = c + 1;
+    for (i = 1; i < 16; i++) MOVE(0x1a0 + i * 2, 0);
+    MOVE(0x84, (u32)cop_tail >> 16); MOVE(0x86, (u32)cop_tail);
+    c = hud_planes(c, hud);
+    c = wait_line(c, TOP);
+    MOVE(0x100, 0x4200);
+    c = wait_line(c, PF_TOP - 2);
+    MOVE(0x100, 0x0200);
+    MOVE(0x8e, TOP << 8 | (0xa1 + 4)); MOVE(0x90, ((PF_BOT + 18) & 255) << 8 | (0xa1 - 4));
+    MOVE(0x108, LINE - 34); MOVE(0x10a, LINE - 34);
+    MOVE(0x92, 0x40); MOVE(0x94, 0xc0);
+    cop_field[b] = c;
+    c += 2 * 400;
   }
+  return c;
+}
+
+/* the plane pointers of playfield i, 0 or 1 */
+static u16 *planes(u16 *c, u16 i, u32 p) {
+  u16 reg = 0xe0 + i * 4, n;
+  for (n = 0; n < 3; n++) {
+    MOVEL(reg, p >> 16); MOVEL(reg + 2, p);
+    p += ROW; reg += 8;
+  }
+  return c;
 }
 
 /* the first line whose bytes start after the ring's end */
 static u16 ring_line(u16 off) { return (u16)(RING - off + LINE - 1) / (u16)LINE; }
 
 static void copper_list(void) {
-  u16 i, y, off[2], end[2], scroll[2];
-  layer *l;
-  cop = copper[back];
-  for (i = 0; i < 8; i++) {
-    u32 p = (u32)(spr_data[back] + (i >> 1) * SPR_WORDS + (i & 1) * (SPR_WORDS / 2));
-    MOVE(0x120 + i * 4, p >> 16); MOVE(0x122 + i * 4, p);
-  }
-  for (i = 0; i < 16; i++) {
-    const u8 *p = PALETTE_RAM + i * 2;
-    MOVE(0x180 + i * 2, HUD_PENS[i]);
-    if (i) MOVE(0x1a0 + i * 2, (p[1] << 4 | (p[0] & 15)) & 0xfff);
-  }
-  MOVE(0x108, 128 - 32); MOVE(0x10a, 128 - 32); MOVE(0x102, 0);
-  MOVE(0x92, 0x48); MOVE(0x94, 0xc0);
-  { const u8 *p = hud; for (i = 0; i < 4; i++, p += 32) { MOVE(0xe0 + i * 4, (u32)p >> 16); MOVE(0xe2 + i * 4, (u32)p); } }
-  MOVE(0x8e, TOP << 8 | 0xa1); MOVE(0x90, ((PF_BOT + 18) & 255) << 8 | 0xa1);
-  wait_line(TOP);
-  MOVE(0x100, 0x4200);
-  wait_line(PF_TOP - 2);
-  MOVE(0x100, 0x0200);
+  u16 i, y, off[2], end[2], scroll[2], next, band, *c;
+  u32 at[2];
+  const u32 *moves;
+  c = cop_colours[back];
+  { const u16 *p = (const u16 *)PALETTE_RAM + 1; /* xB RG, and we need RGB */
+    for (i = 15; i; i--) { u16 v = *p++; *c = (v << 4 & 0xff0) | (v >> 8 & 15); c += 2; } }
+  c = cop_field[back];
   for (i = 0; i < 2; i++) {
-    u16 fine;
-    s16 c;
-    l = i ? &bg : &fg;
-    fine = l->x & 15;
-    c = fine ? l->x >> 4 : (l->x >> 4) - 1;
-    scroll[i] = (16 - fine) & 15;
-    off[i] = wrap((u32)l->y * LINE + c * 2);
+    const layer *l = i ? &bg : &fg;
+    u16 fine = l->x & 15;
+    s16 col = (s16)(l->x >> 4) - !fine;
+    scroll[i] = -fine & 15;
+    off[i] = wrap((u32)line_off[l->y & 255] + col * 2);
     end[i] = ring_line(off[i]);
-    planes(0xe0 + i * 4, l->buf[i ? 0 : back] + off[i], 3, 8);
+    at[i] = (u32)l->buf[i ? 0 : back] + off[i];
+    c = planes(c, i, at[i]);
   }
-  MOVE(0x8e, TOP << 8 | (0xa1 + 4)); MOVE(0x90, ((PF_BOT + 18) & 255) << 8 | (0xa1 - 4));
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
-  MOVE(0x108, LINE - 34); MOVE(0x10a, LINE - 34);
-  MOVE(0x92, 0x40); MOVE(0x94, 0xc0);
-  for (i = 0; i < 7; i++) MOVE(0x182 + i * 2, text_hides ? 0 : pens_fg[i]);
-  for (y = 0; y < LINES; ) {
-    u16 next = LINES, row = ((bg.y + y) & 255) >> 4;
-    const u16 *p = pens_bg + row * 8;
-    if (!y || !((bg.y + y) & 15)) {
-      MOVE(0x180, 0);
-      for (i = 1; i < 8; i++) MOVE(0x190 + i * 2, text_hides ? 0 : p[i]);
+  for (i = 0; i < 7; i++) MOVEL(0x182 + i * 2, text_hides ? 0 : pens_fg[i]);
+  band = 16 - (bg.y & 15);
+  moves = pen_moves[(bg.y & 255) >> 4];
+  for (y = 0;;) {
+    if (!y || y == band) {
+      u32 *d = (u32 *)c;
+      if (y) { band += 16; if (moves == pen_moves[16]) moves = pen_moves[0]; }
+      if (text_hides) for (i = 0; i < 8; i++) *d++ = moves[i] & 0xffff0000UL;
+      else { *d++ = moves[0]; *d++ = moves[1]; *d++ = moves[2]; *d++ = moves[3]; *d++ = moves[4]; *d++ = moves[5]; *d++ = moves[6]; *d++ = moves[7]; }
+      moves += 8;
+      c = (u16 *)d;
     }
-    for (i = 0; i < 2; i++) if (y && y == end[i]) {
-      l = i ? &bg : &fg;
-      planes(0xe0 + i * 4, l->buf[i ? 0 : back] + off[i] + (u32)y * LINE - RING, 3, 8);
-    }
-    if (!y) { wait_line(PF_TOP); MOVE(0x100, 0x6600); }
-    for (i = 0; i < 2; i++) if (end[i] > y && end[i] < next) next = end[i];
-    i = y + 16 - ((bg.y + y) & 15);
-    if (i < next) next = i;
+    if (y == end[0] && y) c = planes(c, 0, at[0] + line_off[y] - RING);
+    if (y == end[1] && y) c = planes(c, 1, at[1] + line_off[y] - RING);
+    if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); }
+    next = band;
+    if (end[0] > y && end[0] < next) next = end[0];
+    if (end[1] > y && end[1] < next) next = end[1];
     y = next;
-    if (y < LINES) { *cop++ = (PF_TOP + y - 1) << 8 | 0xd1; *cop++ = 0xfffe; }
+    if (y >= LINES) break;
+    MOVEL((PF_TOP + y - 1) << 8 | 0xd1, 0xfffe);
   }
-  wait_line(PF_BOT);
-  MOVE(0x100, 0x0200);
-  MOVE(0x8e, TOP << 8 | 0xa1); MOVE(0x90, ((PF_BOT + 18) & 255) << 8 | 0xa1);
-  for (i = 0; i < 16; i++) MOVE(0x180 + i * 2, HUD_PENS[i]);
-  MOVE(0x108, 128 - 32); MOVE(0x10a, 128 - 32); MOVE(0x102, 0);
-  MOVE(0x92, 0x48); MOVE(0x94, 0xc0);
-  { const u8 *p = hud + 24 * 128; for (i = 0; i < 4; i++, p += 32) { MOVE(0xe0 + i * 4, (u32)p >> 16); MOVE(0xe2 + i * 4, (u32)p); } }
-  wait_line(PF_BOT + 2);
-  MOVE(0x100, 0x4200);
-  wait_line(PF_BOT + 18);
-  MOVE(0x100, 0x0200);
-  *cop++ = 0xffff; *cop++ = 0xfffe;
+  c = wait_line(c, PF_BOT);
+  MOVE(0x8a, 0);
 }
 
 /* ---- */
@@ -723,8 +841,9 @@ static void change_set(s16 n) {
   set = n;
   pens_fg = palettes + n * 135;
   pens_bg = pens_fg + 7;
-  for (k = 0; k < 3; k++) for (i = 0; i < 16; i++) tab_ok[k][i] = 0;
+  for (k = 0; k < 3; k++) for (i = 0; i < 16; i++) tab_ok[k][i] = pair_ok[i] = 0;
   for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
+  for (k = 0; k < 16; k++) for (i = 0; i < 8; i++) pen_moves[k][i] = (u32)(i ? 0x190 + i * 2 : 0x180) << 16 | pens_bg[k * 8 + i];
   flush_tiles();
   flush_bobs();
 }
@@ -742,11 +861,15 @@ static void draw(void) {
   text_age = redraw || recolour ? 0 : text_age + 1;
   restore_all();
   wait_blit();
+  LAP();
   update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
   update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
+  LAP();
   ring_x = wrap((u32)((fg.x >> 4) - 1) * 2);
   sprites();
+  LAP();
   text(redraw);
+  LAP();
   wait_blit();
   repeat_start(fg.buf[back]);
   repeat_start(bg.buf[0]);
@@ -794,10 +917,11 @@ int main(void) {
   fg.ram = FG_RAM; bg.ram = BG_RAM;
   hud = m; m += 40 * 128;
   for (i = 0; i < 2; i++) {
-    copper[i] = (u16 *)m; m += 0x800;
     spr_data[i] = (u16 *)m; m += 4 * SPR_WORDS * 2;
   }
+  m = (u8 *)fixed_copper((u16 *)m);
   pool_start = m; m += TILE_POOL;
+  for (i = 0; i < 16; i++, m += 1024) pair_tab[i] = (u32 *)m;
   bob_start = m;
   INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;
   game_boot();
@@ -820,16 +944,14 @@ int main(void) {
     if (due < 2) due = 2;
     stepped = vblanks;
     inputs(due);
+    LAP();
     while (due--) game_tick_c();
+    LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */
+    LAP();
     draw();
-#ifdef SHOW_RATE              /* a bar at the top, 8 pixels for each picture a second */
-    {
-      static u16 second, count, i, shown;
-      count++;
-      if ((u16)(vblanks - second) >= 50) { second = vblanks; shown = count; count = 0; }
-      for (i = 0; i < 32; i++) hud[i] = hud[i + 32] = i < shown ? 0x7f : 0;
-    }
+#ifdef SHOW_RATE
+    show_times();
 #endif
     while ((u16)(vblanks - flip) < 2) ;
     REGP(0x80) = (u32)copper[back];

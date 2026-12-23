@@ -4,7 +4,7 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_put_tile
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert
 	xdef	read_r,sound_out
 	xref	_main,game_start,game_tick,__bss_start,_end
 
@@ -104,25 +104,111 @@ _diff_words:
 .end:	movem.l	(sp)+,d2-d3/a2-a3
 	rts
 
-; void put_tile(const u16 *src, u8 *dst): 16 lines of three planes, 40 bytes apart
-_put_tile:
-	move.l	4(sp),a0
-	move.l	8(sp),a1
-	moveq	#3,d0
-.row:	move.w	(a0)+,(a1)
-	move.w	(a0)+,40(a1)
-	move.w	(a0)+,80(a1)
-	move.w	(a0)+,120(a1)
-	move.w	(a0)+,160(a1)
-	move.w	(a0)+,200(a1)
-	move.w	(a0)+,240(a1)
-	move.w	(a0)+,280(a1)
-	move.w	(a0)+,320(a1)
-	move.w	(a0)+,360(a1)
-	move.w	(a0)+,400(a1)
-	move.w	(a0)+,440(a1)
-	lea	480(a1),a1
-	dbra	d0,.row
+; void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip): see hw.h
+_convert:
+	movem.l	d2-d7/a2-a3,-(sp)
+	movem.l	36(sp),a0-a2
+	move.l	48(sp),d4			; a line of a plane
+	move.l	52(sp),d3
+	lea	(a2,d3.l),a3
+	move.l	56(sp),d2
+	move.w	d4,d5
+	add.w	d5,d5
+	move.w	d5,d6
+	add.w	d4,d6
+	moveq	#7,d7
+	moveq	#0,d3				; from the end of a line to the next one
+	btst	#1,d2
+	beq.s	.down
+	lea	28(a0),a0
+	moveq	#-8,d3
+.down:	btst	#0,d2
+	bne	.mirrored
+.line:
+	moveq	#0,d0
+	move.b	(a0)+,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	move.l	(a1,d0.w),d1
+	moveq	#0,d0
+	move.b	(a0)+,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,d1
+	or.l	(a1,d0.w),d1
+	moveq	#0,d0
+	move.b	(a0)+,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,d1
+	or.l	(a1,d0.w),d1
+	moveq	#0,d0
+	move.b	(a0)+,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,d1
+	or.l	(a1,d0.w),d1
+	add.w	d3,a0
+	move.b	d1,(a3)
+	move.b	d1,(a3,d4.w)
+	move.b	d1,(a3,d5.w)
+	add.w	d6,a3
+	lsr.w	#8,d1
+	move.b	d1,(a2,d5.w)
+	swap	d1
+	move.b	d1,(a2,d4.w)
+	lsr.w	#8,d1
+	move.b	d1,(a2)
+	add.w	d6,a2
+	dbra	d7,.line
+	movem.l	(sp)+,d2-d7/a2-a3
+	rts
+
+.mirrored:
+	addq.l	#4,a0
+	addq.w	#8,d3
+.mline:
+	moveq	#0,d0
+	move.b	-(a0),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	move.l	(a1,d0.w),d1
+	moveq	#0,d0
+	move.b	-(a0),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,d1
+	or.l	(a1,d0.w),d1
+	moveq	#0,d0
+	move.b	-(a0),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,d1
+	or.l	(a1,d0.w),d1
+	moveq	#0,d0
+	move.b	-(a0),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,d1
+	or.l	(a1,d0.w),d1
+	add.w	d3,a0
+	move.b	d1,(a3)
+	move.b	d1,(a3,d4.w)
+	move.b	d1,(a3,d5.w)
+	add.w	d6,a3
+	lsr.w	#8,d1
+	move.b	d1,(a2,d5.w)
+	swap	d1
+	move.b	d1,(a2,d4.w)
+	lsr.w	#8,d1
+	move.b	d1,(a2)
+	add.w	d6,a2
+	dbra	d7,.mline
+	movem.l	(sp)+,d2-d7/a2-a3
 	rts
 
 	section	vars,bss

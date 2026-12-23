@@ -40,6 +40,9 @@ extern volatile u8 key_down[128];
 void game_boot(void);
 void game_tick_c(void);
 u16 diff_words(const u8 *now, u8 *shadow, u16 *list); /* 1K: offsets of the words that changed */
-void put_tile(const u16 *src, u8 *dst);
+
+/* an 8 x 8 tile of a sprite: t has the plane bits of two pixels for each byte value. Three
+ * planes bpr bytes apart to dst, the mask three times to dst + mask; flip bit 0 x, bit 1 y */
+void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip);
 
 #endif

@@ -6,7 +6,7 @@ python3 -I ../tools/transz80.py ../roms ../build/game68k.s > /dev/null
 python3 -I -c "
 b = open('build/palettes.bin', 'rb').read()
 print('const unsigned short palettes[] = {' + ','.join(str(b[i] << 8 | b[i + 1]) for i in range(0, len(b), 2)) + '};')" > build/palettes.c
-CF="-m68000 -O2 -fomit-frame-pointer -ffreestanding -fno-builtin -fleading-underscore -fno-pic -fno-tree-loop-distribute-patterns -Wall -Isrc $DEFS"
+CF="-m68000 -O2 -fno-strict-aliasing -fomit-frame-pointer -ffreestanding -fno-builtin -fleading-underscore -fno-pic -fno-tree-loop-distribute-patterns -Wall -Isrc $DEFS"
 ${P}gcc $CF $MF -c -o build/main.o src/main.c
 ${P}gcc $CF -c -o build/palettes.o build/palettes.c
 python3 -I tools/gas.py build/start_gas.s src/start.s src/rt.s ../build/game68k.s

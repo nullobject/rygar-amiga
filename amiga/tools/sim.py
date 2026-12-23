@@ -92,7 +92,9 @@ class Sim:
                     at = (a >> 8) + late + ((a & 0xfe) > 0x80)
                     if at > line: break
                     p += 4
-                else: g[a] = b; p += 4
+                else:
+                    g[a] = b; p += 4
+                    if a == 0x8a: p = (g[0x84] << 16 | g[0x86]) & 0xffffe
             get = lambda r: (g.get(r, 0) << 16 | g.get(r + 2, 0)) & 0xffffe
             if spr is None:
                 spr = [get(0x120 + 4 * i) for i in range(8)]
@@ -178,7 +180,7 @@ def main():
 
 def C_NAMES(s):
     return set(l.split()[2] for l in subprocess.check_output(['m68k-linux-gnu-nm', BUILD + '/main.o'], text=True).split('\n')
-               if len(l.split()) == 3) | {'_diff_words', '_put_tile'}
+               if len(l.split()) == 3) | {'_diff_words'}
 
 
 if __name__ == '__main__': main()
