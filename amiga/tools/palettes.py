@@ -6,7 +6,8 @@ usage: palettes.py romdir out.bin [preview.png]
 
 Needs out/samples (tools/samples.py). out.bin, big-endian 12-bit colours: 29 sets (27
 rounds, the title and other screens, the demo) of 7 + 16 x 8 words, then the 16 HUD colours.
-The first of each row's 8 is black: the display's border shows it.
+The first of each row's 8 is black: the display's border shows it. In the rounds with
+the sun the last is the colour where the background is empty.
 """
 import os, pickle, sys
 import numpy as np
@@ -41,13 +42,24 @@ def count(px):
     return np.stack([u >> 8, u >> 4 & 15, u & 15], 1), n.astype(float)
 
 
-def layers(e):
+SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
+
+
+def layers(e, sun=False):
     """for a state: colours, and which pixels show the foreground, bobs and the background"""
     pal = e.palette().astype(int)
-    full, bg, tiles, nosprite = e.indices(15), e.indices(8), e.indices(12), e.indices(14)
+    bg = e.indices(8)
+    if sun:                             # the sun belongs to the background
+        spr = e.ram[0x2000:0x2800].copy()
+        e.ram[0x2048:0x2800] = 0
+        bg = e.indices(9)
+        e.ram[0x2000:0x2800] = spr
+        e.ram[0x2000:0x2048] = 0
+    full, tiles, nosprite = e.indices(15), e.indices(12), e.indices(14)
+    tiles_bg = e.indices(8)
     spr = full != nosprite
     player = spr & (full < 16)
-    return pal, full, bg, (tiles != bg) & ~spr, spr & ~player, (nosprite != tiles) & ~spr
+    return pal, full, bg, (tiles != tiles_bg) & ~spr, spr & ~player, (nosprite != tiles) & ~spr
 
 
 def main():
@@ -61,7 +73,7 @@ def main():
         fg, bob, txt, rows = [], [], [], [[] for _ in range(16)]
         for s in S:
             e.restore(s)
-            pal, full, bg, f, b, t = layers(e)
+            pal, full, bg, f, b, t = layers(e, r in SUN)
             if not pal.any(): continue
             f[:top] = f[bot:] = b[:top] = b[bot:] = t[:top] = t[bot:] = False
             fg.append(pal[full[f]]); bob.append(pal[full[b]]); txt.append(pal[full[t]])
@@ -73,14 +85,20 @@ def main():
         cs = [count(np.concatenate(x)) for x in (fg, bob, txt) if sum(map(len, x))]
         big = max(n.sum() for _, n in cs)
         front = fit(np.vstack([c for c, _ in cs]), np.concatenate([n * max(1, big / n.sum()) for _, n in cs]), 7)
-        back = [fit(*count(np.concatenate(x)), 8, [(0, 0, 0)]) if x else None for x in rows]
+        if r in SUN:                    # pen 7 is the empty background's alone
+            sky = pal[256]
+            rows = [[np.concatenate(x)] if x else x for x in rows]
+            rows = [[x[0][(x[0] != sky).any(1)]] if x else x for x in rows]
+        back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
+        if r in SUN: back = [np.vstack([x, sky]) if x is not None else None for x in back]
         for k in range(16):             # rows that never showed: like the nearest one
             if back[k] is None: back[k] = next(back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None)
         out.append(np.vstack([front] + back))
         if len(sys.argv) > 3 and len(S) > 3:
             e.restore(S[len(S) * 2 // 3])
-            pal, full, bg, f, b, t = layers(e)
+            pal, full, bg, f, b, t = layers(e, r in SUN)
             a = pal[full]
+            if r in SUN: m = ~(f | b | t) & ~((full != e.indices(14)) & (full < 16)); a[m] = pal[bg[m]]
             o = a.copy()
             near = lambda q, c: c[dist(q, c).argmin(1)]
             row = (yy + 16 + int(e.scroll[5])) >> 4 & 15

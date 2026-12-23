@@ -134,12 +134,21 @@ static const u32 *colours(u16 kind, u16 colour) {
   return t;
 }
 
+/* Rounds with the big sun, a sprite behind the background: their rows' last pen is for
+ * where the background is empty and nothing else, see draw_sun */
+static u8 sunny;
+
+static u32 bg_pen(u16 row, u16 colour) {
+  return spread(nearest(colour, pens_bg + row * 8, sunny ? 7 : 8));
+}
+
 static const u32 *bg_colours(u16 row, u16 colour) {
   u32 *t = tab_bg[row][colour];
   if (!tab_bg_ok[row][colour]) {
     u16 i;
     tab_bg_ok[row][colour] = 1;
-    for (i = 0; i < 16; i++) t[i] = spread(nearest(i ? pal0[0x300 + colour * 16 + i] : pal0[0x100], pens_bg + row * 8, 8));
+    for (i = 1; i < 16; i++) t[i] = bg_pen(row, pal0[0x300 + colour * 16 + i]);
+    t[0] = sunny ? spread(7) : bg_pen(row, pal0[0x100]);
   }
   return t;
 }
@@ -238,13 +247,18 @@ static void draw_cell(layer *l, u16 i, s16 c) {
   }
 }
 
+static u8 sun_stale;              /* the background changed under the sun */
+static s16 sun_lo[2], sun_hi[2]; /* the columns its buffers have */
+
 static void draw_column(layer *l, s16 c) {
-  u16 i;
+  u16 i, sb;
+  if (l->bg)
+    for (sb = 0; sb < 2; sb++) if (c >= sun_lo[sb] && c <= sun_hi[sb]) sun_stale = 1;
   for (i = c & 31; i < 512; i += 32) draw_cell(l, i, c);
 }
 
-static void repeat_start(u8 *b) {
-  u32 *s = (u32 *)b, *d = (u32 *)(b + RING);
+static void repeat_start(u8 *b, u16 ring) {
+  u32 *s = (u32 *)b, *d = (u32 *)(b + ring);
   u16 n;
   for (n = 0; n < 2 * LINE / 4; n++) *d++ = *s++;
 }
@@ -270,7 +284,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
     for (e = i + 2; i < e; i++) {
       c = c0 + ((i - c0) & 31);
       if (c > l->hi) c -= 32;
-      if (c >= l->lo && c <= l->hi) draw_cell(l, i, c);
+      if (c >= l->lo && c <= l->hi) { draw_cell(l, i, c); if (l->bg) sun_stale = 1; }
     }
   }
   if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
@@ -319,6 +333,152 @@ static void restore_all(void) {
     }
   }
   ndirty[back] = 0;
+}
+
+/* ---- the sun ----
+ *
+ * Nine sprites that stay at the top of the screen, behind the background. Here the
+ * playfield's first 96 lines come from buffers of their own, one for each picture: rings of
+ * 96 lines with a copy of the background, in which the sun takes the place of pen 7. */
+#define SUN_LINES 96
+#define SUN_X 80
+#define SUN_WORDS 8              /* its 96 pixels, and 16 empty ones on both sides */
+#define SUN_RING (SUN_LINES * LINE)
+extern u8 text_end[];            /* free memory after the program */
+static u8 *sun_buf[2], *sun_image, *sun_mask;
+static s16 sun_at[2], sun_y;     /* the first of the columns with the sun in each buffer */
+static u8 sun_on;
+static const u8 *tile8(u16 kind, u16 code);
+static u16 part(u16 x, u16 y);
+
+/* the image, inverted: 0 is pen 7 */
+static void make_sun(void) {
+  u16 i, x, y, k;
+  for (i = 0; i < SUN_LINES * SUN_WORDS * 3; i++) ((u16 *)sun_image)[i] = 0;
+  for (i = 0; i < 9; i++) {
+    const u8 *s = SPRITE_RAM + i * 8;
+    u16 code = (s[0] & 0xf0) << 4 | s[1], sx = s[5] - SUN_X, sy = s[4] - FIRST, last = 16;
+    u32 t[16];
+    if (sx > 64 || sy > 64) continue;
+    for (y = 0; y < 32; y++) {
+      u16 row = ((bg.y + sy + y) & 255) >> 4;
+      u8 *d = sun_image + (sy + y) * (SUN_WORDS * 6) + 2 + (sx >> 3);
+      if (row != last) {
+        last = row;
+        t[0] = spread(7);
+        for (k = 1; k < 16; k++) t[k] = bg_pen(row, pal0[(s[3] & 15) * 16 + k]);
+      }
+      for (x = 0; x < 4; x++) {
+        u16 v = s[0] & 2 ? 31 - y : y;
+        const u8 *g = tile8(K_SPR, code + part(s[0] & 1 ? 3 - x : x, v >> 3)) + (v & 7) * 4;
+        u32 p = ~(s[0] & 1 ? eight_flipped(g, t) : eight(g, t));
+        d[x] = p >> 24; d[x + SUN_WORDS * 2] = p >> 16; d[x + SUN_WORDS * 4] = p >> 8;
+      }
+    }
+  }
+}
+
+/* lines from off to a ring's end */
+static u16 lines_left(u16 off, u16 ring) { return (u16)(ring - off + LINE - 1) / (u16)LINE; }
+
+static void draw_sun(void) {
+  HW;
+  const u8 *s = SPRITE_RAM, *clean = bg.buf[0];
+  u8 *to = sun_buf[back];
+  u16 on = sunny && (s[0] & 4) && s[3] >> 6 == 3 && s[4] == FIRST, shift, k, n, lines, start, soff, off[3];
+  u8 *m;
+  s16 c, c0 = bg.x >> 4, at = ((bg.x + SUN_X) >> 4) - 1, was = sun_at[back];
+  if (on && (!sun_on || sun_y != bg.y)) { sun_y = bg.y; make_sun(); sun_stale = 1; }
+  sun_on = on;
+  if (!on) return;
+  if (sun_stale) { sun_stale = 0; sun_hi[0] = sun_hi[1] = -1; sun_lo[0] = sun_lo[1] = 0; }
+  /* columns that came into view, and those with the last sun that this one does not cover */
+  for (c = c0; c <= c0 + 16; c++) {
+    u16 from, rows = SUN_LINES * 3;
+    if (c >= sun_lo[back] && c <= sun_hi[back] && (c < was || c >= was + SUN_WORDS || (c >= at && c < at + SUN_WORDS))) continue;
+    from = wrap((u32)line_off[bg.y & 255] + c * 2);
+    k = (u16)(c * 2) % (u16)SUN_RING;
+    while (rows) {
+      n = (u16)(RING - from + ROW - 1) / (u16)ROW;
+      if (n > rows) n = rows;
+      start = (u16)(SUN_RING - k + ROW - 1) / (u16)ROW;
+      if (n > start) n = start;
+      WAIT_BLIT();
+      HP(0x40) = 0x09f00000UL;
+      HP(0x44) = 0xffffffffUL;
+      HR(0x64) = HR(0x66) = ROW - 2;
+      HP(0x50) = (u32)(clean + from);
+      HP(0x54) = (u32)(to + k);
+      HR(0x58) = n << 6 | 1;
+      rows -= n;
+      from += n * ROW; if (from >= RING) from -= RING;
+      k += n * ROW; if (k >= SUN_RING) k -= SUN_RING;
+    }
+  }
+  sun_lo[back] = c0; sun_hi[back] = c0 + 16; sun_at[back] = at;
+
+  /* where the background is empty: all three planes set */
+  shift = ((u16)bg.x + SUN_X) & 15;
+  start = wrap((u32)line_off[bg.y & 255] + at * 2);
+  for (k = 0; k < 3; k++) off[k] = wrap((u32)start + k * ROW);
+  m = sun_mask;
+  for (lines = SUN_LINES; lines; lines -= n) {
+    n = lines;
+    for (k = 0; k < 3; k++) { u16 left = lines_left(off[k], RING); if (n > left) n = left; }
+    WAIT_BLIT();
+    HP(0x40) = 0x0f800000UL;
+    HP(0x44) = 0xffffffffUL;
+    HR(0x60) = HR(0x62) = HR(0x64) = LINE - SUN_WORDS * 2;
+    HR(0x66) = 0;
+    HP(0x50) = (u32)(clean + off[0]);
+    HP(0x4c) = (u32)(clean + off[1]);
+    HP(0x48) = (u32)(clean + off[2]);
+    HP(0x54) = (u32)m;
+    HR(0x58) = n << 6 | SUN_WORDS;
+    m += n * (SUN_WORDS * 2);
+    for (k = 0; k < 3; k++) { off[k] += n * LINE; if (off[k] >= RING) off[k] -= RING; }
+  }
+  /* each plane: the sun there, the background elsewhere */
+  soff = (u16)(at * 2) % (u16)SUN_RING;
+  for (k = 0; k < 3; k++) {
+    const u8 *image = sun_image + k * (SUN_WORDS * 2);
+    u16 from = wrap((u32)start + k * ROW), d = soff + k * ROW, over = 0;
+    if (d >= SUN_RING) d -= SUN_RING;
+    m = sun_mask;
+    for (lines = SUN_LINES; lines; lines -= n) {
+      u16 left = lines_left(from, RING);
+      n = lines;
+      if (n > left) n = left;
+      left = lines_left(d, SUN_RING);
+      if (n >= left) {                  /* its last line may run over the end */
+        n = left;
+        left = d + (n - 1) * LINE + SUN_WORDS * 2;
+        if (left > SUN_RING) over = left - SUN_RING;
+      }
+      WAIT_BLIT();
+      HR(0x40) = shift << 12 | 0x0f2e;
+      HR(0x42) = 0;
+      HP(0x44) = 0xffffffffUL;
+      HR(0x60) = HR(0x66) = LINE - SUN_WORDS * 2;
+      HR(0x62) = 0;
+      HR(0x64) = SUN_WORDS * 4;
+      HP(0x50) = (u32)image;
+      HP(0x4c) = (u32)m;
+      HP(0x48) = (u32)(clean + from);
+      HP(0x54) = (u32)(to + d);
+      HR(0x58) = n << 6 | SUN_WORDS;
+      image += n * (SUN_WORDS * 6);
+      m += n * (SUN_WORDS * 2);
+      from += n * LINE; if (from >= RING) from -= RING;
+      d += n * LINE; if (d >= SUN_RING) d -= SUN_RING;
+    }
+    if (over) {
+      WAIT_BLIT();
+      for (n = 0; n < over; n += 2) *(u16 *)(to + n) = *(u16 *)(to + SUN_RING + n);
+    }
+  }
+  WAIT_BLIT();
+  repeat_start(to, SUN_RING);
 }
 
 /* converted bobs, by kind, code, colour and flips */
@@ -565,7 +725,7 @@ static void sprites(void) {
     s16 y;
     i--;
     s -= 8;
-    if (!(s[0] & 4)) continue;
+    if (!(s[0] & 4) || s[3] >= 0xc0) continue;    /* the sun is behind the background */
     y = s[4] - ((s[3] & 0x20) << 3);
     if (y >= FIRST + LINES) continue;
     for (k = 0; k < nhard; k++) if (hard[k] == i) break;
@@ -863,7 +1023,8 @@ static u16 ring_line(u16 off) { return (u16)(RING - off + LINE - 1) / (u16)LINE;
 
 static void copper_list(void) {
   u16 i, y, off[2], end[2], scroll[2], next, band, *c;
-  u32 at[2];
+  u32 at[2] = {0, 0};
+  u16 sun_end = 0;
   const u32 *moves;
   c = cop_colours[back];
   { const u16 *p = (const u16 *)PALETTE_RAM + 1; /* xB RG, and we need RGB */
@@ -877,7 +1038,11 @@ static void copper_list(void) {
     off[i] = wrap((u32)line_off[l->y & 255] + col * 2);
     end[i] = ring_line(off[i]);
     at[i] = (u32)l->buf[i ? 0 : back] + off[i];
-    c = planes(c, i, at[i]);
+    if (i && sun_on) {
+      off[1] = (u16)(col * 2 + SUN_RING) % (u16)SUN_RING;
+      sun_end = lines_left(off[1], SUN_RING);
+      c = planes(c, 1, (u32)sun_buf[back] + off[1]);
+    } else c = planes(c, i, at[i]);
   }
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
   for (i = 0; i < 7; i++) MOVEL(0x182 + i * 2, text_hides ? 0 : pens_fg[i]);
@@ -893,11 +1058,14 @@ static void copper_list(void) {
       c = (u16 *)d;
     }
     if (y == end[0] && y) c = planes(c, 0, at[0] + line_off[y] - RING);
-    if (y == end[1] && y) c = planes(c, 1, at[1] + line_off[y] - RING);
+    if (y && y < SUN_LINES && y == sun_end) { c = planes(c, 1, (u32)sun_buf[back] + off[1] + line_off[y] - SUN_RING); sun_end = SUN_LINES; }
+    else if (sun_end && y == SUN_LINES) { c = planes(c, 1, at[1] + line_off[y] - (y >= end[1] ? RING : 0)); sun_end = 0; }
+    else if (y == end[1] && y && !sun_end) c = planes(c, 1, at[1] + line_off[y] - RING);
     if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
     next = band;
     if (end[0] > y && end[0] < next) next = end[0];
-    if (end[1] > y && end[1] < next) next = end[1];
+    if (sun_end) { if (sun_end < next) next = sun_end; }
+    else if (end[1] > y && end[1] < next) next = end[1];
     y = next;
     if (y >= LINES) break;
     MOVEL((PF_TOP + y - 1) << 8 | 0xd1, 0xfffe);
@@ -932,6 +1100,7 @@ static u16 follow_palette(void) {
 static void change_set(s16 n) {
   u16 i, k;
   set = n;
+  sunny = n == 28 || (n < 27 && (n & 3) == 3);
   pens_fg = palettes + n * 135;
   pens_bg = pens_fg + 7;
   for (k = 0; k < 3; k++) for (i = 0; i < 16; i++) tab_ok[k][i] = pair_ok[i] = 0;
@@ -959,6 +1128,10 @@ static void draw(void) {
   LAP();
   update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
   update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
+  wait_blit();
+  repeat_start(bg.buf[0], RING);
+  if (redraw || recolour) sun_on = 0;
+  draw_sun();
   LAP();
   ring_x = wrap((u32)((fg.x >> 4) - 1) * 2);
   choose_still(redraw || fg_drawn || fg.x != last_x || fg.y != last_y);
@@ -970,8 +1143,7 @@ static void draw(void) {
   text(redraw);
   LAP();
   wait_blit();
-  repeat_start(fg.buf[back]);
-  repeat_start(bg.buf[0]);
+  repeat_start(fg.buf[back], RING);
   copper_list();
 }
 
@@ -1012,6 +1184,9 @@ int main(void) {
   for (i = 0; i < 16; i++) pen_tab[i] = spread(i);
   for (i = 0; i < 3; i++, m += RING_MEM) fg.buf[i] = m;
   bg.buf[0] = m; m += RING_MEM;
+  for (i = 0; i < 2; i++) { sun_buf[i] = m; m += SUN_RING + 2 * LINE; }
+  sun_image = m; m += SUN_LINES * SUN_WORDS * 6;
+  sun_mask = m; m += SUN_LINES * SUN_WORDS * 2;
   fg.nbuf = 3; bg.nbuf = 1; bg.bg = 1;
   fg.ram = FG_RAM; bg.ram = BG_RAM;
   hud = m; m += 40 * 128;
@@ -1020,7 +1195,7 @@ int main(void) {
   }
   m = (u8 *)fixed_copper((u16 *)m);
   pool_start = m; m += TILE_POOL;
-  for (i = 0; i < 16; i++, m += 1024) pair_tab[i] = (u32 *)m;
+  for (i = 0; i < 16; i++) pair_tab[i] = (u32 *)(text_end + i * 1024);
   bob_start = m;
   INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;
   game_boot();
