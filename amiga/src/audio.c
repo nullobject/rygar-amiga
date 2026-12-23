@@ -27,8 +27,9 @@ static struct fm {
   u16 age, released;         /* released: attenuation since the note was let go, in 1/8 */
 } fm[9];
 
-static void key_on(u8 c, u8 note) {
-  struct fm *f = &fm[c];
+static u8 event; /* a channel does something new: Paula has to hear at once */
+
+static void key_on(struct fm *f, u8 note) {
   f->on = f->fresh = 1; f->cut = 0; f->note = note; f->age = f->released = 0;
 }
 
@@ -40,10 +41,13 @@ static void key_on(u8 c, u8 note) {
 #define LEGATO 16
 
 static struct track {
+  struct fm *fm;
+  u8 n; /* 0-17 */
   u8 flags, instrument, att, base, gate, loops;
   s8 transpose;
   u16 at, length, left, sounding, loop, ret;
 } tracks[18]; /* music, effects */
+static struct track *live[19]; /* the active ones, and 0 */
 
 static u8 queue[32];
 static volatile u8 queue_in;
@@ -66,7 +70,7 @@ static void all_end(u8 n) {
 static void command(u8 c) {
   static const u8 choice[8] = {2, 0x1c, 2, 0x1c, 0x1b, 0x1d, 0x1b, 0x1d}; /* throwing the shield */
   u16 p;
-  if (!c) { all_end(15); return; }
+  if (!c) { all_end(15); changed = 1; return; }
   if (c >= 0xf8) { mode |= 1 << (c & 7); return; }
   if (c >= 0x40) return;
   if (c == 2) c = choice[mode & 7];
@@ -87,21 +91,22 @@ static void command(u8 c) {
 }
 
 /* reads a track up to its next note or rest */
-static void advance(struct track *t, u8 n) {
-  u8 c = n < 9 ? n : n - 9;
+static void advance(struct track *t) {
+  struct fm *f = t->fm;
   u16 p = t->at;
   for (;;) {
     u8 b = BYTE(++p);
     if (b < 0x80) {
       if (t->flags & MUTED) break;
-      if ((b & 15) == 12) { fm[c].on = 0; fm[c].cut = 1; t->sounding = 0; break; }
+      event = 1;
+      if ((b & 15) == 12) { f->on = 0; f->cut = 1; t->sounding = 0; break; }
       b = (u8)((b >> 4) * 12 + (b & 15) + t->transpose);
       if (t->flags & LEGATO) {
-        if (t->sounding) fm[c].note = b; else fm[c].on = 0;
+        if (t->sounding) f->note = b; else f->on = 0;
         break;
       }
-      key_on(c, b);
-      fm[c].effect = n >= 9;
+      key_on(f, b);
+      f->effect = t->n >= 9;
       t->sounding = t->gate & 0x80 ? 0x8001 - (t->gate & 0x7f) : t->gate;
       break;
     }
@@ -113,7 +118,7 @@ static void advance(struct track *t, u8 n) {
       case 0xee: mode |= 2; break;
       case 0xef: mode &= ~2; break;
       case 0xf0: t->instrument = BYTE(++p); t->flags |= RELOAD; changed = 1; break;
-      case 0xf1: t->att = BYTE(++p); if (!(t->flags & MUTED)) fm[c].att = t->att; break;
+      case 0xf1: t->att = BYTE(++p); if (!(t->flags & MUTED)) f->att = t->att; break;
       case 0xf2: t->base = BYTE(++p); break;
       case 0xf3: t->transpose = BYTE(++p); break;
       case 0xf4: t->gate = BYTE(++p); if (!t->gate) t->gate = 1; break;
@@ -129,8 +134,8 @@ static void advance(struct track *t, u8 n) {
       default:
         t->flags = (t->flags & 7) | ENDED;
         changed = 1;
-        if (n >= 9) {
-          u8 *m = &tracks[c].flags;
+        if (t->n >= 9) {
+          u8 *m = &t[-9].flags;
           if (*m & ACTIVE) *m |= RELOAD;
           *m &= ~MUTED;
         }
@@ -142,58 +147,60 @@ static void advance(struct track *t, u8 n) {
   t->left = t->length;
 }
 
-static void tick(void) {
-  struct track *t = tracks;
-  u8 n;
-  for (n = 0; n < 18; n++, t++) {
+/* The next tick, when the n - 1 before it did nothing but count. Returns how many ticks from
+ * now the next one is that does more. */
+static u16 tick(u16 n) {
+  struct track *t, **l;
+  u16 wait = 0x7fff;
+  for (l = live; (t = *l); l++) {
     if (!(t->flags & ACTIVE)) continue;
-    if (t->sounding && !--t->sounding && !(t->flags & MUTED)) fm[n < 9 ? n : n - 9].on = 0;
-    if (!--t->left) advance(t, n);
+    if (t->sounding) {
+      if (!(t->sounding -= n)) { if (!(t->flags & MUTED)) t->fm->on = 0, event = 1; }
+      else if (t->sounding < wait) wait = t->sounding;
+    }
+    if (!(t->left -= n)) {
+      advance(t);
+      if (t->sounding && t->sounding < wait) wait = t->sounding;
+    }
+    if (t->left < wait) wait = t->left;
   }
   if (queue_out != queue_in) {
     u8 c = queue[queue_out];
     queue_out = (queue_out + 1) & 31;
     command(c);
   }
-  if (!changed) return;
+  if (!changed) return wait ? wait : 1;
   changed = 0;
-  for (t = tracks, n = 0; n < 18; n++, t++) {
-    struct fm *f = &fm[n < 9 ? n : n - 9];
+  event = 1;
+  for (l = live, t = tracks; t < tracks + 18; t++) {
+    struct fm *f = t->fm;
     if (!(t->flags & ACTIVE)) continue;
     if (t->flags & ENDED) {
       u8 muted = t->flags & MUTED;
       t->flags = muted;
       if (!muted) f->on = 0;
-    } else if ((t->flags & (MUTED | RELOAD)) == RELOAD) {
+      continue;
+    }
+    *l++ = t;
+    if ((t->flags & (MUTED | RELOAD)) == RELOAD) {
       t->flags &= ~RELOAD;
       f->instrument = t->instrument;
       f->att = t->att;
     }
   }
+  *l = 0;
+  return 1;
 }
 
-/* n ticks. Most do nothing but count, so that is left until the next one that does more. */
+/* n ticks */
 static void run(u8 n) {
-  static u16 wait, gone; /* ticks until then, ticks not yet taken off the tracks */
-  struct track *t;
+  static u16 wait = 1, gone; /* ticks until one that matters, ticks the tracks don't know of yet */
   while (n) {
-    u8 now = queue_out != queue_in || changed;
-    if (!now && wait > n) { wait -= n; gone += n; return; }
-    if (!now) { n -= wait - 1; gone += wait - 1; }
-    if (gone) {
-      for (t = tracks; t < tracks + 18; t++)
-        if (t->flags & ACTIVE) { t->left -= gone; if (t->sounding) t->sounding -= gone; }
-      gone = 0;
-    }
-    tick();
-    n--;
-    wait = 0x7fff;
-    for (t = tracks; t < tracks + 18; t++)
-      if (t->flags & ACTIVE) {
-        if (t->left < wait) wait = t->left;
-        if (t->sounding && t->sounding < wait) wait = t->sounding;
-      }
-    if (!wait) wait = 1;
+    if (queue_out != queue_in || changed) n--;
+    else if (wait > n) { wait -= n; gone += n; return; }
+    else { n -= wait; gone += wait - 1; }
+    wait = tick(gone + 1);
+    gone = 0;
   }
 }
 
@@ -327,6 +334,7 @@ static void share(void) {
 
 void audio_init(void) {
   u8 i;
+  for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
   for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; }
   for (i = 0; i < 4; i++) quiet(i);
   REG(0x9e) = 0xff; /* no modulation */
@@ -342,6 +350,7 @@ void audio_command(u8 c) {
 
 void audio_vblank(void) {
   static u16 part;
+  static u8 passed;
   struct fm *f;
   u8 v;
   u16 requests = REG(0x1e);
@@ -351,13 +360,22 @@ void audio_vblank(void) {
   part += 624; /* 122 ticks a second */
   run(part >> 8);
   part &= 255;
-  share();
-  for (v = 0; v < 4; v++) if (voices[v].channel >= 0) show(v, &fm[voices[v].channel]);
-  for (f = fm; f < fm + 9; f++) {
-    if (f->cut) continue;
-    f->fresh = 0;
-    if (f->age < 0xffff) f->age++;
-    if (!f->on && f->released < 0x1000) f->released += instruments[f->instrument].release;
+  /* the volumes follow at half the rate when there is nothing new */
+  passed++;
+  if (event || passed > 1) {
+    event = 0;
+    share();
+    for (v = 0; v < 4; v++) if (voices[v].channel >= 0) show(v, &fm[voices[v].channel]);
+    for (f = fm; f < fm + 9; f++) {
+      if (f->cut) continue;
+      f->fresh = 0;
+      if (f->age < 0x7fff) f->age += passed;
+      if (!f->on && f->released < 0x1000) {
+        u8 r = instruments[f->instrument].release;
+        f->released += passed > 1 ? 2 * r : r;
+      }
+    }
+    passed = 0;
   }
   if (seen) REG(0x9c) = seen;
 }

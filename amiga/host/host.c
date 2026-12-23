@@ -9,7 +9,7 @@ static struct { u32 at; int left, frac; } dma[4];
 static u16 intreq;
 
 void host_init(void) {
-  memset(fm, 0, sizeof fm); memset(tracks, 0, sizeof tracks); memset(dma, 0, sizeof dma);
+  memset(fm, 0, sizeof fm); memset(tracks, 0, sizeof tracks); memset(dma, 0, sizeof dma); memset(live, 0, sizeof live);
   queue_in = queue_out = mode = 0; changed = 1; intreq = 0;
   audio_init();
 }
@@ -19,7 +19,7 @@ void host_mem(u32 a, const int8_t *p, int n) { memcpy(mem + a, p, n); }
 int host_tick(u8 (*out)[4]) {
   struct fm old[9]; int n = 0;
   memcpy(old, fm, sizeof fm);
-  tick();
+  tick(1);
   for (int c = 0; c < 9; c++) {
     if (fm[c].fresh) { out[n][0] = c; out[n][1] = 1; out[n][2] = fm[c].instrument; out[n++][3] = fm[c].note; }
     else if (old[c].on && !fm[c].on) { out[n][0] = c; out[n][1] = 0; out[n][2] = 0; out[n++][3] = 0; }
