@@ -30,14 +30,17 @@ class Player:
         for _ in range(600): self.step('right')
 
     def go_to(self, r):
-        e = self.e
+        """the entrance's states, after the bonus points and the round's colours, go to self.entrance"""
+        e, self.entrance = self.e, []
         fg, bg = F.streams(e.roms['banked'])[r]
         for a, v in ((0xc104, r - 1), (0xc107, fg & 255), (0xc108, fg >> 8), (0xc137, bg & 255), (0xc138, bg >> 8)): self.poke(a, v)
-        n = 0
+        n = since = 0
         while e.peek(0xc104) == r - 1 or not F.playing(e):
             self.poke(0xc0ee, 4)
             self.step('right', *(['jump'] if n % 50 < 3 else []))
             n += 1
+            since += e.peek(0xc104) == r
+            if since > 640 and since % 11 == 0: self.entrance.append(e.save())
 
 
 def sunset(e):
@@ -79,7 +82,7 @@ def main():
         q.each = lambda: None
         e.restore(start); q.f = f0
         if r: q.go_to(r)
-        s, t0, n, rng = [], q.f, 0, random.Random(r)
+        s, t0, n, rng = q.entrance if r else [], q.f, 0, random.Random(r)
         q.each = lambda: s.append(e.save()) if (q.f - t0) % 53 == 0 and e.peek(0xc104) == r and F.playing(e) else None
         while e.peek(0xc104) == r and n < 5200:
             q.poke(0xc0a0, 5)

@@ -1289,8 +1289,28 @@ static u16 empty(const u8 *layer) {
   return 1;
 }
 
+/* The number of the round goes up while the last one's scenery is still there. Its colours stay
+ * until the game jumps to the new scenery, which is all drawn then anyway */
+static u16 new_scenery(void) {
+  static u16 last, waited;
+  u16 x = SCROLL[0] | SCROLL[1] << 8;
+  s16 d = x - last;
+  last = x;
+  if (d > 100 || d < -100 || ++waited > 600) { waited = 0; return 1; }
+  return 0;
+}
+
+/* Draws the background again in new colours, two columns a picture */
+static s16 again, again_end;
+static void recolour_some(void) {
+  u16 n;
+  if (again < bg.lo) again = bg.lo;
+  if (again_end > bg.hi) again_end = bg.hi;
+  for (n = 0; n < 2 && again <= again_end; n++) draw_column(&bg, again++);
+}
+
 static void draw(void) {
-  u16 seen;
+  u16 seen, jump = new_scenery();
   static s32 last_x;
   static s16 last_y;
   u8 playing = *Z80(0xc029) & 1 && set >= 0 && !text_hides;
@@ -1300,8 +1320,13 @@ static void draw(void) {
   if (noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
   if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
   if (!want && !pal0[0x30f] && pal0[0x100]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
+  if (playing && want == set + 1 && want < 27 && !jump) want = set;
   if (want != set && (!fading || set < 0)) { wait_blit(); change_set(want); redraw = 1; }
-  else if (recolour) flush_tiles();
+  else if (recolour) {
+    flush_tiles();
+    if (playing && recolour == 2) { again = bg.lo; again_end = bg.hi; recolour = sun_on = 0; }
+  }
+  if (redraw || recolour) again_end = again - 1;
   /* drawing everything takes a while: black out the picture on the screen */
   if ((redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
   if (!playing) follow_text_palette();
@@ -1310,6 +1335,7 @@ static void draw(void) {
   LAP();
   update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
   update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
+  recolour_some();
   if (bg_drawn) { bg_drawn = 0; wait_blit(); repeat_start(bg.buf[0], RING); }
   if (redraw || recolour) sun_on = 0;
   draw_sun();
