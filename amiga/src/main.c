@@ -519,18 +519,21 @@ make:
 
 /* a sprite in Rygar's colours: strips as attached hardware sprites */
 static void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
-  u16 strips = size > 1 ? 2 : 1, s, k, h = 8 << size;
-  if (x <= -(s16)h || x >= 256) return;
+  u16 strips = size > 1 ? 2 : 1, s, k, h = 8 << size, lines = h, skip = 0;
+  if (x <= -(s16)h || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST) return;
+  if (y < FIRST) { skip = FIRST - y; lines -= skip; y = FIRST; }     /* not over the HUD */
+  if (y + lines > FIRST + LINES) lines = FIRST + LINES - y;
   for (s = 0; s < strips; s++) {
     u32 *a = (u32 *)(spr_data[back] + pairs * SPR_WORDS), *b = a + SPR_WORDS / 4;
     const u32 *p = hard_strip(code, size, flip, s);
-    u16 hx = 0xa0 + x + s * 16, v = y - FIRST + PF_TOP, e = v + h;
+    u16 hx = 0xa0 + x + s * 16, v = y - FIRST + PF_TOP, e = v + lines;
     u32 ctl = (u32)(u16)(v << 8 | (hx >> 1 & 255)) << 16 | (u16)(e << 8) | (v >> 8 & 1) << 2 | (e >> 8 & 1) << 1 | (hx & 1);
     pairs++;
     *a++ = ctl;
     *b++ = ctl | 0x80;
-    for (k = h; k--; ) *a++ = *p++;
-    for (k = h; k--; ) *b++ = *p++;
+    for (k = 0; k < lines; k++) *a++ = p[skip + k];
+    p += h;
+    for (k = 0; k < lines; k++) *b++ = p[skip + k];
     *a = 0; *b = 0;
   }
 }
@@ -785,6 +788,7 @@ static void follow_text_palette(void) {
 /* ---- the copper lists: a fixed head for the HUD's top, the playfields, and a tail
  * common to both for the bottom ---- */
 
+static u16 *cop_on[2];           /* where the lists switch the playfields on */
 static u16 *cop_colours[2], *cop_field[2], *cop_tail;
 #define MOVE(r, v) (*c++ = (r), *c++ = (v))
 #define MOVEL(r, v) (*(u32 *)c = (u32)(r) << 16 | (u16)(v), c += 2)
@@ -890,7 +894,7 @@ static void copper_list(void) {
     }
     if (y == end[0] && y) c = planes(c, 0, at[0] + line_off[y] - RING);
     if (y == end[1] && y) c = planes(c, 1, at[1] + line_off[y] - RING);
-    if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); }
+    if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
     next = band;
     if (end[0] > y && end[0] < next) next = end[0];
     if (end[1] > y && end[1] < next) next = end[1];
@@ -947,6 +951,8 @@ static void draw(void) {
   if (!want && !pal0[0x30f]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
   if (want != set) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) flush_tiles();
+  /* drawing everything takes a while: black out the picture on the screen */
+  if ((redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
   if (!playing) follow_text_palette();
   restore_all();
   wait_blit();
