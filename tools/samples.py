@@ -2,7 +2,7 @@
 """Machine states from every round, and from the title and other screens, for the palettes.
 
 usage: samples.py romdir [first [step]]      -> out/samples/rNN.pkl, NN 0-26, 27 for the screens
-and 28 for the demo, which plays round 1 at sunset
+28 for the demo, which plays round 1 at sunset, and 29 for the story after the start button
 
 Walks right through each round, invincible, with some fire and jumping.
 """
@@ -49,6 +49,11 @@ def screen(e):
     return e.ram[0x2800:].any() and not e.ram[0x1800:0x1a00].any() and (e.ram[0x10a0:0x1380] != 0).sum() > 20
 
 
+def story(e):
+    """the landscape behind the story: background, no foreground, no game"""
+    return not e.peek(0xc029) & 1 and e.ram[0x1c00:0x1e00].any() and not e.ram[0x1800:0x1a00].any()
+
+
 def main():
     first, step = (int(x) for x in (sys.argv[2:] + ['0', '1'])[:2]) if len(sys.argv) != 3 else (int(sys.argv[2]), 1)
     out = os.path.join(rygar_emu.ROOT, 'out', 'samples')
@@ -64,7 +69,11 @@ def main():
         for _ in range(4000): q.step()
         pickle.dump(s, open(out + '/r28.pkl', 'wb'))
         q = Player(sys.argv[1]); e = q.e; e.lib.emu_reset()
+        s = []
+        q.each = lambda: s.append(e.save()) if q.f % 17 == 0 and story(e) else None
     q.start_game()
+    if first == 0: pickle.dump(s, open(out + '/r29.pkl', 'wb'))
+    q.each = lambda: None
     start, f0 = e.save(), q.f
     for r in range(first, 27, step):
         q.each = lambda: None

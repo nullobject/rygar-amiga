@@ -49,7 +49,7 @@ static u8 text_hides;            /* text covers everything */
 #define SET (7 + 16 * 7 + 16 * 8)
 static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
 extern const u16 palettes[];
-#define HUD_PENS (palettes + 29 * SET)
+#define HUD_PENS (palettes + 30 * SET)
 static u32 tab[5][16][16];       /* per kind and colour: pixel -> plane bits, a byte each */
 static u32 tab_bg[16][16][16];
 static u8 tab_fg[16][16][16];     /* for the foreground just pens: row, colour, pixel */
@@ -1252,8 +1252,8 @@ static u16 spare(void) {
   return !gone || (gone == 1 && (REG(0x04) & 1 ? 256 : 0) + (REG(0x06) >> 8) < 210);
 }
 
-static u16 no_scenery(void) {
-  const u32 *p = (const u32 *)FG_RAM;
+static u16 empty(const u8 *layer) {
+  const u32 *p = (const u32 *)layer;
   u16 n;
   for (n = 0; n < 128; n++) if (*p++) return 0;
   return 1;
@@ -1267,7 +1267,8 @@ static void draw(void) {
   u16 redraw = 0, recolour = !(++phase & 7) || !playing ? follow_palette() : 0;
   s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
   if (want > 27) want = 26;
-  if (noverlay >= 20 && no_scenery()) want = 27; /* the title and the scores after a game */
+  if (noverlay >= 20 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
+  if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
   if (!want && !pal0[0x30f]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
   if (want != set) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) flush_tiles();

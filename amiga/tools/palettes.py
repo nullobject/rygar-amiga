@@ -8,7 +8,7 @@ the row's tiles need.
 
 usage: palettes.py romdir out.bin [preview.png]
 
-Needs out/samples (tools/samples.py). out.bin, big-endian 12-bit colours: 29 sets (27
+Needs out/samples (tools/samples.py). out.bin, big-endian 12-bit colours: 30 sets (27
 rounds, the title and other screens, the demo) of 7 + 16 x 7 + 16 x 8 words, then the 16 HUD
 colours. A set's first 7 are the pens' usual colours, for choosing a bob's pens. The first of
 each background row's 8 is black: the display's border shows it. In the rounds with
@@ -133,7 +133,7 @@ def main():
     out, hud, prev = [], [], []
     top, bot = 24, 208
     yy = np.arange(224)
-    for r in range(29):
+    for r in range(30):
         S = pickle.load(open(os.path.join(rygar_emu.ROOT, 'out', 'samples', 'r%02d.pkl' % r), 'rb'))
         S = S[::max(1, len(S) // 30)]
         front, rows = np.zeros((3, 16, 4096)), [[] for _ in range(16)]
