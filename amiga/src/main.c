@@ -203,6 +203,7 @@ static void flush_tiles(void) {
   pool = pool_start;
 }
 
+static u16 flip;                  /* when the picture on the screen went up */
 static u16 converted;             /* tiles so far */
 
 static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
@@ -243,11 +244,11 @@ static u16 wrap(u32 off) {
 }
 
 /* cell i of the tilemap at column c of the bitmaps */
-static void draw_cell(layer *l, u16 i, s16 c) {
+static void draw_cell(layer *l, u16 i, s16 c, u16 first) {
   u16 row = i >> 5, off = wrap((u32)row * (16 * LINE) + c * 2), k;
   const u16 *src = tile(l, row, l->ram[i], l->ram[i + 512]);
   if (l->bg) bg_drawn = 1; else fg_drawn = 1;
-  for (k = 0; k < l->nbuf; k++) {
+  for (k = first; k < l->nbuf; k++) {
     if (off <= RING - 16 * LINE) {
       HW;
       u8 *d = l->buf[k] + off;
@@ -277,7 +278,26 @@ static void draw_column(layer *l, s16 c) {
   u16 i, sb;
   if (l->bg)
     for (sb = 0; sb < 2; sb++) if (c >= sun_lo[sb] && c <= sun_hi[sb]) sun_stale = 1;
-  for (i = c & 31; i < 512; i += 32) draw_cell(l, i, c);
+  /* into the last bitmap, the clean one of the foreground, and from there to the others */
+  for (i = c & 31; i < 512; i += 32) draw_cell(l, i, c, l->nbuf - 1);
+  for (i = 0; i < l->nbuf - 1; i++) {
+    HW;
+    u16 off = wrap(c * 2), rows = (u16)(RING - off + ROW - 1) / (u16)ROW;
+    const u8 *s = l->buf[l->nbuf - 1];
+    WAIT_BLIT();
+    HP(0x40) = 0x09f00000UL;
+    HP(0x44) = 0xffffffffUL;
+    HP(0x64) = (u32)(ROW - 2) << 16 | (ROW - 2);
+    HP(0x50) = (u32)(s + off);
+    HP(0x54) = (u32)(l->buf[i] + off);
+    HR(0x58) = rows << 6 | 1;
+    off += rows * ROW - RING;
+    if (rows == 768) continue;
+    WAIT_BLIT();
+    HP(0x50) = (u32)(s + off);
+    HP(0x54) = (u32)(l->buf[i] + off);
+    HR(0x58) = (768 - rows) << 6 | 1;
+  }
 }
 
 static void repeat_start(u8 *b, u16 ring) {
@@ -326,7 +346,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
       /* the game writes over columns that are out of view: they aren't drawn any more */
       if (c < c0) { if (c >= l->lo) l->lo = c + 1; continue; }
       if (c > c1) { if (c <= l->hi) l->hi = c - 1; continue; }
-      if (c >= l->lo && c <= l->hi) { draw_cell(l, i, c); if (l->bg) sun_stale = 1; }
+      if (c >= l->lo && c <= l->hi) { draw_cell(l, i, c, 0); if (l->bg) sun_stale = 1; }
     }
   }
   if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
@@ -335,6 +355,15 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   while (l->lo > c0) draw_column(l, --l->lo);
   if (l->lo < l->hi - 19) l->lo = l->hi - 19;
   if (l->hi > l->lo + 19) l->hi = l->lo + 19;
+}
+
+/* draws the column that comes into view next. Returns if there was one to draw */
+static u16 draw_ahead(layer *l) {
+  s16 c0 = l->x >> 4;
+  if (l->left ? l->lo != c0 : l->hi != c0 + 16) return 0;
+  if (l->left) { draw_column(l, --l->lo); if (l->hi > l->lo + 19) l->hi = l->lo + 19; }
+  else { draw_column(l, ++l->hi); if (l->lo < l->hi - 19) l->lo = l->hi - 19; }
+  return 1;
 }
 
 /* ---- blits into the front playfield ---- */
@@ -788,14 +817,16 @@ static u32 hud_dirty_mem[5][8], hud_list_mem[27][2]; /* long, to be at even addr
 /* arcade text row -> row of the HUD bitmap, or -1 */
 static s16 hud_row(u16 r) { return r >= 2 && r < 5 ? r - 2 : r == 28 || r == 29 ? r - 25 : -1; }
 
-static void mark_hud(const u8 *s) {
+static u8 hud_cover[5][32];      /* how many of the sprites touch a cell */
+
+static void mark_hud(const u8 *s, s16 more) {
   s16 x0, x1, y, y1, x, r;
   if (!(s[0] & 4)) return;
   x0 = s[5] - ((s[3] & 0x10) << 4); x1 = x0 + (8 << (s[2] & 3)) - 1;
   y = s[4]; y1 = y + (8 << (s[2] & 3)) - 1;
   for (y >>= 3, y1 >>= 3; y <= y1; y++) {
     r = hud_row(y);
-    if (r >= 0) for (x = x0 >> 3; x <= x1 >> 3; x++) if (x >= 0 && x < 32) hud_dirty[r][x] = 1;
+    if (r >= 0) for (x = x0 >> 3; x <= x1 >> 3; x++) if (x >= 0 && x < 32) { hud_dirty[r][x] = 1; hud_cover[r][x] += more; }
   }
 }
 
@@ -808,13 +839,7 @@ static void draw_hud_cell(u16 r, u16 c) {
   const u8 *s = GFX_CHAR + (u32)(TEXT_RAM[i] | (at & 3) << 8) * 32;
   const u32 *t = colours(K_HUD, at >> 4);
   u32 px[8][8];
-  u16 any = 0;
-  for (k = 0; k < 27; k++) {
-    const u8 *q = hud_list[k];
-    s16 h = 8 << (q[2] & 3), dx = c * 8 - (q[5] - ((q[3] & 0x10) << 4)), dy = row * 8 - q[4];
-    if ((q[0] & 4) && dx > -8 && dy > -8 && dx < h && dy < h) any = 1;
-  }
-  if (!any) {
+  if (!hud_cover[r][c]) {
     for (y = 0; y < 8; y++, s += 4, d += 128) {
       u32 v = eight(s, t);
       d[0] = v >> 24; d[32] = v >> 16; d[64] = v >> 8; d[96] = v;
@@ -863,6 +888,16 @@ static void pend_cell(u16 i) {
   for (b = 0; b < 2; b++) if (npend[b] < 800) pend[b][npend[b]++] = i;
 }
 
+/* cell i changed: the list of those with something in them follows */
+static void follow_cell(u16 i) {
+  u16 k;
+  if (!(i & 31) || (i & 31) == 31) return;
+  for (k = 0; k < noverlay && overlay[k] != i; k++) ;
+  if (char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8]) {
+    if (k < noverlay) overlay[k] = overlay[--noverlay];
+  } else if (k == noverlay) overlay[noverlay++] = i;
+}
+
 /* marks what changed in the text memory */
 static void scan_text(void) {
   static u16 changed[512];
@@ -873,7 +908,11 @@ static void scan_text(void) {
       u16 row = changed[k] >> 5;
       s16 h = hud_row(row);
       if (h >= 0) hud_dirty[h][changed[k] & 31] = hud_dirty[h][(changed[k] & 31) + 1] = 1;
-      else if (row >= 5 && row < 28) { overlay_new = 1; if (still) pend_cell(changed[k] & ~1), pend_cell(changed[k] | 1); }
+      else if (row >= 5 && row < 28) {
+        if (n > 40) overlay_new = 1;
+        else follow_cell(changed[k] & ~1), follow_cell(changed[k] | 1);
+        if (still) pend_cell(changed[k] & ~1), pend_cell(changed[k] | 1);
+      }
     }
   }
 }
@@ -913,9 +952,9 @@ static void text(u16 redraw) {
     const u32 *s = (const u32 *)(SPRITE_RAM + (i < 26 ? i : 57) * 8);
     u32 *o = (u32 *)hud_list[i];
     if (s[0] != o[0] || s[1] != o[1]) {
-      mark_hud(hud_list[i]);
+      mark_hud(hud_list[i], -1);
       o[0] = s[0]; o[1] = s[1];
-      mark_hud(hud_list[i]);
+      mark_hud(hud_list[i], 1);
     }
   }
   for (r = 0, n = 0; r < 5; r++) {
@@ -929,11 +968,10 @@ static void text(u16 redraw) {
     overlay_new = noverlay = 0;
     for (i = 5 * 32; i < 28 * 32; i++)
       if (!char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8] && (i & 31) && (i & 31) != 31) overlay[noverlay++] = i;
-    text_hides = noverlay > 400;    /* the game covers the screen with black text */
-    if (text_hides) noverlay = 0;
   }
+  text_hides = noverlay > 400;      /* the game covers the screen with black text */
   if (still) draw_pending();
-  else for (k = 0; k < noverlay; k++) draw_char(overlay[k]);
+  else if (!text_hides) for (k = 0; k < noverlay; k++) draw_char(overlay[k]);
 }
 
 static u16 any_bobs(void) {
@@ -1184,7 +1222,14 @@ static void change_set(s16 n) {
   flush_bobs();
 }
 
+/* is there time for more? Not in the last 100 lines before the next picture is due */
+static u16 spare(void) {
+  u16 gone = vblanks - flip;
+  return !gone || (gone == 1 && (REG(0x04) & 1 ? 256 : 0) + (REG(0x06) >> 8) < 210);
+}
+
 static void draw(void) {
+  u16 seen;
   static s32 last_x;
   static s16 last_y;
   u8 playing = *Z80(0xc029) & 1 && set >= 0 && !text_hides;
@@ -1219,8 +1264,16 @@ static void draw(void) {
   repeat_start(fg.buf[back], RING);
   if (sun_drawn) { sun_drawn = 0; repeat_start(sun_buf[back], SUN_RING); }
   copper_list();
-  prepare(&fg, 4);
-  prepare(&bg, 4);
+  /* more in the time that is left */
+  do {
+    seen = converted;
+    prepare(&fg, 1);
+    prepare(&bg, 1);
+    if (converted == seen) {            /* all are there: the columns themselves */
+      if (spare() && !draw_ahead(&fg)) draw_ahead(&bg);
+      break;
+    }
+  } while (spare());
 }
 
 static void inputs(u16 ticks) {
@@ -1245,7 +1298,7 @@ static void inputs(u16 ticks) {
 
 int main(void) {
   u8 *m = (u8 *)WORK;
-  u16 i, flip;
+  u16 i;
   const u8 *p = (const u8 *)BANKED + 0x6800;
   u32 *w;
   for (w = (u32 *)WORK; w < (u32 *)VARS; ) *w++ = 0;
