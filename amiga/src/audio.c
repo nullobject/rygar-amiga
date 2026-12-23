@@ -318,9 +318,12 @@ static void share(void) {
   for (f = fm, c = 0; c < 9; c++, f++) {
     u8 best = 0, score = f->loud;
     if (!score || f->voice >= 0) continue;
-    for (k = fm; k < fm + 9; k++) /* the same note twice is only louder */
-      if (k->voice >= 0 && k->note == f->note && k->instrument == f->instrument && k->loud + 4 >= score) break;
-    if (k < fm + 9) { k->twice = 4; continue; }
+    for (v = 0; v < 4; v++) { /* the same note twice is only louder */
+      if (voices[v].channel < 0) continue;
+      k = &fm[voices[v].channel];
+      if (k->note == f->note && k->instrument == f->instrument && k->loud + 4 >= score) break;
+    }
+    if (v < 4) { k->twice = 4; continue; }
     if (f->effect) score += 60;
     for (v = 1; v < 4; v++) if (voices[v].score < voices[best].score) best = v;
     /* a note that already sounds elsewhere is not cut for one that is hardly louder */

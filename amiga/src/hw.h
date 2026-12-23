@@ -40,6 +40,7 @@ extern volatile u8 key_down[128];
 void game_boot(void);
 void game_tick_c(void);
 u16 sprite_list(const u8 *end, u32 n, const u8 **list); /* those of n entries that are on, last to first */
+extern u16 no_sprites; /* the next step's sprite list won't be drawn */
 void copy_longs(u32 *to, const u32 *from, u32 n);
 u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs); /* offsets of the words that changed */
 

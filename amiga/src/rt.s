@@ -7,7 +7,7 @@
 ; then the main program up to its next wait.
 
 	xdef	game_start,game_tick,yield,ldir,lddr
-	xdef	image_mid,bank_base,main_stack,saved_sp,jump_table
+	xdef	image_mid,bank_base,main_stack,saved_sp,jump_table,_no_sprites
 
 	section	code,code
 
@@ -150,3 +150,4 @@ main_sp:	ds.l	1
 main_bank:	ds.l	1
 host_sp:	ds.l	1
 saved_sp:	ds.l	1
+_no_sprites: ds.w	1		; not 0: this step's sprite list is not going to be drawn

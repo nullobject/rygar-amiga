@@ -153,6 +153,10 @@ NATIVE = {
 	lea 26(a0),a0
 	dbra d7,.small
 	jbra L_004F4'''),
+    # the rest of the sprite list, when no picture is drawn from it
+    0x00471: (0x00515, '''
+	tst.w _no_sprites
+	jbne L_00515'''),
     # which column of the map an object is over: HL += E = ((x + 16 + scroll) & 1FF) >> 4
     0x02800: (None, '''
 	moveq #0,d2

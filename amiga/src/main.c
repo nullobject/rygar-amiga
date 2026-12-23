@@ -1576,7 +1576,7 @@ __attribute__((optimize("Os"))) int main(void) {
     stepped = vblanks;
     inputs(due);
     LAP();
-    while (due--) game_tick_c();
+    while (due--) { no_sprites = due; game_tick_c(); }
     LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */
     LAP();

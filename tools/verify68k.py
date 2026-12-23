@@ -5,7 +5,8 @@ usage: verify68k.py romdir [frames] [key=frame[:len] ...]
 
 Both sides get the interrupt when the main program waits for it (see
 emu_lockstep in rygar_core.c). After each step all of the Z80's RAM (without its
-stack), the scroll registers and the sounds sent have to be the same. Needs
+stack), the scroll registers and the sounds sent have to be the same. Two of three steps leave the
+sprite list out (_no_sprites), which is then not compared. Needs
 build/game68k.s (transz80.py) and m68k-linux-gnu-as/ld.
 """
 import os, subprocess, sys
@@ -65,13 +66,16 @@ class Port:
         self.mem.w_block(CODE, self.code)
         self.mem.w_block(IMAGE, r['fixed'][0x8000:] + bytes(0x3000) + b'\xe5' * 0x800 + bytes(0x800) + r['fixed'][:0x8000])
         self.mem.w_block(BANKED, r['banked'])
-        self.cycles = 0
+        self.cycles = self.steps = 0
+        self.no_sprites = False
 
     def set_inputs(self, inp): self.mem.w_block(IMAGE + 0x7800, bytes(inp))
 
     def run(self, name, rlist=b'', limit=40000000):
         s, M = self.sym, self.mem
         M.w_block(RLIST, rlist + bytes(16))
+        if name == 'v_tick': self.steps += 1; self.no_sprites = self.steps % 3 > 0
+        M.w16(s['_no_sprites'], self.no_sprites)
         M.w32(s['r_next'], RLIST)
         M.w32(s['snd_next'], SLIST)
         self.cpu.w_pc(s[name])
@@ -100,7 +104,7 @@ class Port:
 def compare(e, p, snd, snd68):
     a, b = e.ram, p.ram()
     bad = np.nonzero(a != b)[0]
-    bad = [int(x) + 0xc000 for x in bad if not STACK - 0xc000 <= x < 0x1000]
+    bad = [int(x) + 0xc000 for x in bad if not STACK - 0xc000 <= x < 0x1000 and not (p.no_sprites and 0x2000 <= x < 0x2400)]
     r = ['%04X: %02X, 68000 %02X' % (x, a[x - 0xc000], b[x - 0xc000]) for x in bad[:12]]
     if len(bad) > 12: r.append('... %d bytes' % len(bad))
     if (e.scroll != p.scroll()).any(): r.append('scroll %s %s' % (bytes(e.scroll).hex(), bytes(p.scroll()).hex()))
