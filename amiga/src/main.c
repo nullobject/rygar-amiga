@@ -46,6 +46,7 @@ static u8 *pool, *pool_start, *bob_pool, *bob_start;
 static u16 pal0[1024];           /* the arcade's palette, 12 bits, as the tiles are drawn */
 static u32 pal_shadow[256];      /* the tilemaps' part of its palette memory */
 static u8 text_hides;            /* text covers everything */
+static u8 curtain;               /* lines from the top that black text covers */
 #define SET (7 + 16 * 7 + 16 * 8)
 static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
 extern const u16 palettes[];
@@ -665,8 +666,8 @@ static void draw_bob(u16 which, u16 size, s16 x, s16 y) {
   src += ((z->y * 3) << sh) + z->x * 2;
   y += z->y;
   x += z->x << 4;
-  if (x <= -(s16)(words << 4) || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST) return;
-  if (y < FIRST) { n = FIRST - y; src += (n * 3) << sh; h -= n; y = FIRST; }
+  if (x <= -(s16)(words << 4) || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST + curtain) return;
+  if (y < FIRST + curtain) { n = FIRST + curtain - y; src += (n * 3) << sh; h -= n; y = FIRST + curtain; }
   if (y + h > FIRST + LINES) h = FIRST + LINES - y;
   rows = h * 3;
   x += (u16)fg.x & 15;
@@ -753,8 +754,8 @@ make:
 /* a sprite in Rygar's colours: strips as attached hardware sprites */
 static void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
   u16 strips = size > 1 ? 2 : 1, s, k, h = 8 << size, lines = h, skip = 0;
-  if (x <= -(s16)h || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST) return;
-  if (y < FIRST) { skip = FIRST - y; lines -= skip; y = FIRST; }     /* not over the HUD */
+  if (x <= -(s16)h || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST + curtain) return;
+  if (y < FIRST + curtain) { skip = FIRST + curtain - y; lines -= skip; y = FIRST + curtain; }     /* not over the HUD */
   if (y + lines > FIRST + LINES) lines = FIRST + LINES - y;
   for (s = 0; s < strips; s++) {
     u32 *a = (u32 *)(spr_data[back] + pairs * SPR_WORDS), *b = a + SPR_WORDS / 4;
@@ -899,6 +900,19 @@ static void follow_cell(u16 i) {
   } else if (k == noverlay) overlay[noverlay++] = i;
 }
 
+/* A round begins and ends with a curtain, rows of a black character from the top. The copper
+ * draws that */
+static void find_curtain(void) {
+  const u32 *t = (const u32 *)(TEXT_RAM + 5 * 32);
+  u16 r, k;
+  for (r = 0; r < LINES / 8; r++, t += 8) {
+    for (k = 0; k < 8 && t[k] == 0x01010101 && !t[k + 256]; k++) ;
+    if (k < 8) break;
+  }
+  curtain = r * 8;
+  text_hides = r == LINES / 8;
+}
+
 /* marks what changed in the text memory */
 static void scan_text(void) {
   static u16 changed[512];
@@ -993,9 +1007,8 @@ static void text(u16 redraw) {
     for (i = 5 * 32; i < 28 * 32; i++)
       if (!char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8] && (i & 31) && (i & 31) != 31) overlay[noverlay++] = i;
   }
-  text_hides = noverlay > 400;      /* the game covers the screen with black text */
   if (still) draw_pending();
-  else if (!text_hides) for (k = 0; k < noverlay; k++) draw_char(overlay[k]);
+  else if (!text_hides) for (k = 0; k < noverlay; k++) if (overlay[k] >= (5 + (curtain >> 3)) * 32) draw_char(overlay[k]);
 }
 
 static u16 any_bobs(void) {
@@ -1126,9 +1139,9 @@ static u16 *planes(u16 *c, u16 i, u32 p) {
 /* the first line whose bytes start after the ring's end */
 static u16 ring_line(u16 off) { return (u16)(RING - off + LINE - 1) / (u16)LINE; }
 
-static u16 *colour_moves(u16 *c, const u32 *m, u16 n) {
+static u16 *colour_moves(u16 *c, const u32 *m, u16 n, u16 dark) {
   u32 *d = (u32 *)c;
-  if (text_hides) do *d++ = *m++ & 0xffff0000UL; while (--n);
+  if (dark) do *d++ = *m++ & 0xffff0000UL; while (--n);
   else do *d++ = *m++; while (--n);
   return (u16 *)d;
 }
@@ -1166,7 +1179,7 @@ static void copper_list(void) {
     } else c = planes(c, i, at[i]);
   }
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
-  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = text_hides; now.set = set;
+  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = curtain; now.set = set;
   if (now.set != old->set || now.fg_y != old->fg_y || now.bg_y != old->bg_y || now.hides != old->hides
       || now.end[0] != old->end[0] || now.end[1] != old->end[1] || now.sun_end != old->sun_end) {
     u16 sun_end = now.sun_end;
@@ -1178,16 +1191,17 @@ static void copper_list(void) {
       if (y && y < SUN_LINES && y == sun_end) { p->c = c; p->y = y; p++->kind = SUN_WRAP; c += 12; sun_end = SUN_LINES; }
       else if (sun_end && y == SUN_LINES) { p->c = c; p->y = y; p++->kind = SUN_END; c += 12; sun_end = 0; }
       else if (y && y == now.end[1] && !sun_end) { p->c = c; p->y = y; p++->kind = BG_WRAP; c += 12; }
-      if (!y || y == band) {
-        if (y) { band += 16; row = (row + 1) & 15; }
-        c = colour_moves(c, pen_moves[row], 8);
+      if (!y || y == band || y == now.hides) {
+        if (y == band) { band += 16; row = (row + 1) & 15; }
+        c = colour_moves(c, pen_moves[row], 8, y < now.hides);
       }
-      if (!y || y == fg_band) {
-        if (y) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
-        c = colour_moves(c, fg_moves[fg_row], 7);
+      if (!y || y == fg_band || y == now.hides) {
+        if (y == fg_band) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
+        c = colour_moves(c, fg_moves[fg_row], 7, y < now.hides);
       }
       if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
       next = band < fg_band ? band : fg_band;
+      if (now.hides > y && now.hides < next) next = now.hides;
       if (now.end[0] > y && now.end[0] < next) next = now.end[0];
       if (sun_end) { if (sun_end < next) next = sun_end; }
       else if (now.end[1] > y && now.end[1] < next) next = now.end[1];
@@ -1289,6 +1303,7 @@ static void draw(void) {
   fg_drawn = 0;
   last_x = fg.x;
   last_y = fg.y;
+  find_curtain();
   sprites();
   LAP();
   text(redraw);
