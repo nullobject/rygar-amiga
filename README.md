@@ -1,0 +1,38 @@
+# Rygar for the Amiga (OCS)
+
+A port of Tecmo's arcade game Rygar to a 1 MB Amiga 500, made by translating the
+arcade program rather than rewriting it. The method is that of oscar-amiga.
+
+Put the ROM files of the MAME set `rygar` in `roms/`. The ROMs and everything made
+from them (listings, translated code, graphics, disks) stay out of the repository.
+
+## What is here
+
+| file | what it does |
+| --- | --- |
+| `tools/rygar_core.c`, `rygar_emu.py` | the arcade board as a library: runs, records, draws |
+| `tools/disz80.py`, `program.py` | disassembler; which bytes are code, control flow and stack use |
+| `tools/maps.py` | the level data of the 27 rounds |
+| `tools/transz80.py` | translates the Z80 program to 68000 assembly |
+| `amiga/src/rt.s` | runtime of the translated code (main program and interrupt as two threads) |
+| `tools/verify68k.py`, `fuzz68k.py` | run the 68000 code next to the arcade and compare all of RAM every frame |
+| `tools/mockup.py` | the arcade picture within OCS colour limits |
+
+## Checking the translation
+
+    python3 -I tools/transz80.py roms build/game68k.s
+    python3 tools/verify68k.py roms 20000              # attract mode
+    python3 tools/fuzz68k.py roms 3000 1               # random play in each round
+    python3 tools/fuzz68k.py roms 30000 1 whole        # whole games
+
+Needs numpy, machine68k and m68k-linux-gnu-as/ld.
+
+In lockstep mode the interrupt comes only while the main program waits for it, on both
+sides; `ld a,r` (the game's random numbers) is replayed from the arcade side.
+Runs with `types` make the arcade program itself crash for some types, because it
+uses the type as an index elsewhere; the two sides then differ in how they crash.
+
+## Display
+
+Dual playfield: the background on its own playfield (8 colours) with hardware
+parallax, the foreground and enemies on the other (7 colours).
