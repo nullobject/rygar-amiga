@@ -1,0 +1,737 @@
+/* Rygar for OCS: runs the translated arcade program twice per picture (25 pictures
+ * a second) and draws what it leaves in the arcade's video memory.
+ *
+ * Display: the HUD's two strips, 16 colours, and between them 184 lines of dual
+ * playfield. Playfield 1 is the foreground tilemap with the sprites and the text
+ * drawn into it, playfield 2 the background, both scrolled by the hardware. Rygar
+ * and his shield are hardware sprites. Colours: see tools/palettes.py. */
+#include "hw.h"
+
+#define SELF_TEST 380 /* ticks until the arcade board's test patterns are over */
+#define LINES 184    /* of the playfield */
+#define FIRST 40     /* its first arcade line */
+#define TOP 44       /* first raster line of the display */
+#define PF_TOP 70    /* of the playfield: 24 HUD lines and 2 blank ones after TOP */
+#define PF_BOT (PF_TOP + LINES)
+
+/* A layer's bitmap is a ring of 256 lines, three interleaved planes of 40 bytes:
+ * pixel (x, y) of the layer is at (y mod 256) * 120 + x / 16 * 2, wrapped at the ring's
+ * end. x just keeps growing: 320 pixels on is the next plane's row, so the ring
+ * holds any 20 columns of 16 pixels in a row. Two lines after the end repeat the first. */
+#define ROW 40
+#define LINE 120
+#define RING (256 * LINE)
+#define RING_MEM (RING + 2 * LINE)
+
+typedef struct {
+  s32 x;             /* scroll position, not wrapped */
+  s16 sx, y;         /* the arcade's scroll registers */
+  s16 lo, hi;        /* columns of x / 16 drawn */
+  u8 *ram;           /* the arcade's tilemap */
+  u8 *buf[3];        /* bitmaps the tiles go to */
+  u8 nbuf, bg;
+  u16 shadow[512];   /* the tilemap as drawn */
+  u16 key[1024], slot[1024]; /* converted tiles: a hash table */
+} layer;
+
+typedef struct { u16 off, words, rows; } rect;
+
+static layer fg, bg;
+static u8 *pool, *pool_start, *bob_pool, *bob_start;
+#define TILE_POOL 0xc000
+#define BOB_POOL_END VARS
+
+static u16 pal0[1024];           /* the arcade's palette, 12 bits, as the tiles are drawn */
+static u8 pal_shadow[1024];      /* the tilemaps' part of its palette memory */
+static u8 text_hides;            /* text covers everything */
+static const u16 *pens_fg, *pens_bg; /* this round's: 7, and 16 x 8 */
+extern const u16 palettes[];
+#define HUD_PENS (palettes + 29 * 135)
+static u32 tab[4][16][16];       /* per kind and colour: pixel -> plane bits, a byte each */
+static u32 tab_bg[16][16][16];
+static u8 tab_ok[4][16], tab_bg_ok[16][16];
+enum { K_FG, K_SPR, K_TEXT, K_HUD };
+
+static u16 *copper[2];
+static u8 *hud;
+static u16 *spr_data[2];
+static u16 back;                 /* the buffer being drawn */
+static rect dirty[2][320];
+static u16 ndirty[2];
+static s16 set = -1;
+
+static u8 text_shadow[2048];
+static u8 char_blank[1024];
+static u16 overlay[736], noverlay;
+static u8 overlay_new;
+
+/* ---- colours ---- */
+
+static u16 nearest(u16 c, const u16 *pens, u16 n) {
+  u16 best = 0, k, bd = 65535;
+  s16 r = c >> 8, g = c >> 4 & 15, b = c & 15;
+  for (k = 0; k < n; k++) {
+    s16 dr = r - (pens[k] >> 8), dg = g - (pens[k] >> 4 & 15), db = b - (pens[k] & 15);
+    u16 d = (u16)(9 * dr * dr) + (u16)(16 * dg * dg) + (u16)(4 * db * db);
+    if (d < bd) { bd = d; best = k; }
+  }
+  return best;
+}
+
+/* pen's bits: bit 0 of the four bytes, planes 0 to 3 */
+static u32 spread(u16 pen) {
+  return (pen & 1 ? 0x01000000UL : 0) | (pen & 2 ? 0x00010000UL : 0) | (pen & 4 ? 0x00000100UL : 0) | (pen & 8 ? 1 : 0);
+}
+
+static const u32 *colours(u16 kind, u16 colour) {
+  u32 *t = tab[kind][colour];
+  if (!tab_ok[kind][colour]) {
+    const u16 *p = pal0 + (kind == K_FG ? 0x200 : kind == K_SPR ? 0 : 0x100) + colour * 16;
+    u16 i;
+    tab_ok[kind][colour] = 1;
+    t[0] = 0;
+    for (i = 1; i < 16; i++)
+      if (kind == K_HUD) t[i] = spread(nearest(p[i], HUD_PENS, 16));
+      else t[i] = spread(nearest(p[i], pens_fg, 7) + 1 + 8); /* plane 3: the mask */
+  }
+  return t;
+}
+
+static const u32 *bg_colours(u16 row, u16 colour) {
+  u32 *t = tab_bg[row][colour];
+  if (!tab_bg_ok[row][colour]) {
+    u16 i;
+    tab_bg_ok[row][colour] = 1;
+    for (i = 0; i < 16; i++) t[i] = spread(nearest(i ? pal0[0x300 + colour * 16 + i] : pal0[0x100], pens_bg + row * 8, 8));
+  }
+  return t;
+}
+
+/* ---- graphics from the ROMs' format: 4 bits a pixel, left one first ---- */
+
+static u32 eight(const u8 *s, const u32 *t) {
+  u32 d;
+  u16 b;
+  b = *s++; d = t[b >> 4]; d += d; d |= t[b & 15]; d += d;
+  b = *s++; d |= t[b >> 4]; d += d; d |= t[b & 15]; d += d;
+  b = *s++; d |= t[b >> 4]; d += d; d |= t[b & 15]; d += d;
+  b = *s; d |= t[b >> 4]; d += d; d |= t[b & 15];
+  return d;
+}
+
+static u32 eight_flipped(const u8 *s, const u32 *t) {
+  u32 d;
+  u16 b;
+  b = s[3]; d = t[b & 15]; d += d; d |= t[b >> 4]; d += d;
+  b = s[2]; d |= t[b & 15]; d += d; d |= t[b >> 4]; d += d;
+  b = s[1]; d |= t[b & 15]; d += d; d |= t[b >> 4]; d += d;
+  b = s[0]; d |= t[b & 15]; d += d; d |= t[b >> 4];
+  return d;
+}
+
+/* ---- tiles ---- */
+
+static void flush_tiles(void) {
+  u16 i;
+  for (i = 0; i < 1024; i++) fg.key[i] = bg.key[i] = 0xffff;
+  pool = pool_start;
+}
+
+static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
+  u16 key, h;
+  code |= (attr & 3) << 8;
+  key = code | (l->bg ? row << 10 : 0);
+  h = (code ^ (l->bg ? row << 6 : 0)) & 1023;
+  while (l->key[h] != key) {
+    if (l->key[h] == 0xffff) {
+      const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
+      const u32 *t = l->bg ? bg_colours(row, attr >> 4) : colours(K_FG, attr >> 4);
+      u8 *d;
+      u16 y;
+      if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code & 1023; }
+      d = pool;
+      pool += 96;
+      l->key[h] = key;
+      l->slot[h] = d - pool_start;
+      for (y = 0; y < 16; y++) {
+        u32 a = eight(s, t), b = eight(s + 32, t);
+        d[0] = a >> 24; d[1] = b >> 24; d[2] = a >> 16; d[3] = b >> 16; d[4] = a >> 8; d[5] = b >> 8;
+        d += 6;
+        s += y == 7 ? 36 : 4;
+      }
+      break;
+    }
+    h = (h + 1) & 1023;
+  }
+  return (const u16 *)(pool_start + l->slot[h]);
+}
+
+static u16 wrap(u32 off) {
+  while (off >= RING) off -= RING;
+  return off;
+}
+
+/* cell i of the tilemap at column c of the bitmaps */
+static void draw_cell(layer *l, u16 i, s16 c) {
+  u16 row = i >> 5, off = wrap((u32)row * (16 * LINE) + c * 2), k;
+  const u16 *src = tile(l, row, l->ram[i], l->ram[i + 512]);
+  for (k = 0; k < l->nbuf; k++) {
+    if (off <= RING - 16 * LINE) put_tile(src, l->buf[k] + off);
+    else {
+      u16 o = off, n;
+      for (n = 0; n < 48; n++) {
+        *(u16 *)(l->buf[k] + o) = src[n];
+        o += ROW;
+        if (o >= RING) o -= RING;
+      }
+    }
+  }
+}
+
+static void draw_column(layer *l, s16 c) {
+  u16 i;
+  for (i = c & 31; i < 512; i += 32) draw_cell(l, i, c);
+}
+
+static void repeat_start(u8 *b) {
+  u32 *s = (u32 *)b, *d = (u32 *)(b + RING);
+  u16 n;
+  for (n = 0; n < 2 * LINE / 4; n++) *d++ = *s++;
+}
+
+/* follows the arcade's scroll registers and tilemap */
+static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
+  static u16 changed[512];
+  s16 d = (sx - l->sx) & 511, c0, c1, c;
+  u16 n, k;
+  if (d > 255) d -= 512;
+  l->sx = sx;
+  l->y = (sy + FIRST) & 255;
+  if (d > 100 || d < -100) redraw = 1;
+  if (redraw) {
+    l->x = 512 + (sx & 511);
+    l->lo = 0; l->hi = -1;
+  } else l->x += d;
+  c0 = l->x >> 4;
+  c1 = c0 + 16;
+  n = diff_words(l->ram, (u8 *)l->shadow, changed);
+  for (k = 0; k < n; k++) {
+    u16 i = changed[k] & 511, e;
+    for (e = i + 2; i < e; i++) {
+      c = c0 + ((i - c0) & 31);
+      if (c > l->hi) c -= 32;
+      if (c >= l->lo && c <= l->hi) draw_cell(l, i, c);
+    }
+  }
+  if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
+  if (l->lo > c1 || l->hi < c0 - 1) { l->lo = c0; l->hi = c0 - 1; }
+  while (l->hi < c1) draw_column(l, ++l->hi);
+  while (l->lo > c0) draw_column(l, --l->lo);
+  if (l->lo < l->hi - 19) l->lo = l->hi - 19;
+  if (l->hi > l->lo + 19) l->hi = l->lo + 19;
+}
+
+/* ---- blits into the front playfield ---- */
+
+static void wait_blit(void) {
+  (void)REG(2);
+  while (REG(2) & 0x4000) ;
+}
+
+static void restore(rect *r) {
+  u16 off = r->off, rows = r->rows, n;
+  while (rows) {
+    n = rows;
+    if (off + (u32)n * ROW > RING + ROW) { n = (u16)(RING - off + ROW - 1) / (u16)ROW; if (n > rows) n = rows; }
+    wait_blit();
+    REG(0x40) = 0x09f0;
+    REG(0x42) = 0;
+    REGP(0x44) = 0xffffffffUL;
+    REG(0x64) = REG(0x66) = ROW - r->words * 2;
+    REGP(0x50) = (u32)(fg.buf[2] + off);
+    REGP(0x54) = (u32)(fg.buf[back] + off);
+    REG(0x58) = n << 6 | r->words;
+    rows -= n;
+    off = 0;
+    if (rows) { off = r->off + n * ROW; off -= RING; }
+  }
+}
+
+/* converted bobs, by kind, code, colour and flips */
+#define NBOB 512
+static u32 bob_key[NBOB];
+static u8 *bob_ptr[NBOB];
+
+static void flush_bobs(void) {
+  u16 i;
+  for (i = 0; i < NBOB; i++) bob_key[i] = 0;
+  bob_pool = bob_start;
+}
+
+static const u8 *tile8(u16 kind, u16 code) { return (kind == K_TEXT ? GFX_CHAR : GFX_SPR) + (u32)code * 32; }
+
+/* the 8 x 8 tile at column x, row y of a sprite */
+static u16 part(u16 x, u16 y) { return (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3; }
+
+static u16 bob_flushed;
+
+/* size: 0-3 for 8 to 64 pixels. Rows of data, planes interleaved, then the mask in the same form */
+static u8 *bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
+  u32 key = 0x80000000UL | (u32)kind << 24 | (u32)size << 20 | (u32)colour << 16 | flip << 13 | code;
+  u16 h = (code ^ code >> 6 ^ colour << 4 ^ flip << 7) & (NBOB - 1), n = 0;
+  while (bob_key[h] != key) {
+    if (!bob_key[h]) {
+      u16 tiles = 1 << size, x, y, k, bpr = size ? tiles : 2, half = (u16)(8 << size) * 3 * bpr;
+      const u32 *t = colours(kind, colour);
+      u8 *d;
+      if (bob_pool + 2 * (u32)half > (u8 *)BOB_POOL_END || n > NBOB - 64) { flush_bobs(); bob_flushed = 1; h = code & (NBOB - 1); }
+      d = bob_pool;
+      bob_pool += 2 * half;
+      bob_key[h] = key;
+      bob_ptr[h] = d;
+      if (!size) for (y = 0; y < half; y++) ((u16 *)d)[y] = 0;
+      for (y = 0; y < tiles; y++)
+        for (x = 0; x < tiles; x++) {
+          const u8 *s = tile8(kind, (code + part(flip & 1 ? tiles - 1 - x : x, flip & 2 ? tiles - 1 - y : y)) & 4095);
+          u8 *o = d + y * 24 * bpr + x, *m = o + half;
+          s16 step = 4;
+          if (flip & 2) { s += 28; step = -4; }
+          for (k = 0; k < 8; k++) {
+            u32 v = flip & 1 ? eight_flipped(s, t) : eight(s, t);
+            s += step;
+            o[0] = v >> 24; o[bpr] = v >> 16; o[2 * bpr] = v >> 8;
+            m[0] = m[bpr] = m[2 * bpr] = v;
+            o += 3 * bpr; m += 3 * bpr;
+          }
+        }
+      return d;
+    }
+    h = (h + 1) & (NBOB - 1);
+    n++;
+  }
+  return bob_ptr[h];
+}
+
+/* draws a bob with its corner at arcade screen position (x, y) */
+static void draw_bob(const u8 *src, u16 size, s16 x, s16 y) {
+  u16 h = 8 << size, bpr = size ? 1 << size : 2, words = (bpr >> 1) + 1, rows, off, shift, lwm = 0, half = h * 3 * bpr, n;
+  s16 c, first = (s16)(fg.x >> 4) - 1;
+  s32 wx = fg.x + x;
+  rect *r;
+  if (x <= -(s16)h || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST) return;
+  if (y < FIRST) { n = FIRST - y; src += n * 3 * bpr; h -= n; y = FIRST; }
+  if (y + h > FIRST + LINES) h = FIRST + LINES - y;
+  rows = h * 3;
+  c = wx >> 4;
+  shift = (u16)(wx & 15) << 12;
+  if (c < first) { n = first - c; src += n * 2; words -= n; c = first; }
+  if (c + words > first + 19) { words = first + 19 - c; lwm = 0xffff; }
+  off = wrap((u32)((y + fg.y - FIRST) & 255) * LINE + c * 2);
+  if (ndirty[back] >= 320) return;
+  r = &dirty[back][ndirty[back]++];
+  r->off = off; r->words = words; r->rows = rows;
+  while (rows) {
+    n = rows;
+    if (off + (u32)n * ROW > RING + ROW) { n = (u16)(RING - off + ROW - 1) / (u16)ROW; if (n > rows) n = rows; }
+    wait_blit();
+    REG(0x40) = shift | 0x0fca;
+    REG(0x42) = shift;
+    REG(0x44) = 0xffff;
+    REG(0x46) = lwm;
+    REG(0x62) = REG(0x64) = bpr - words * 2;
+    REG(0x60) = REG(0x66) = ROW - words * 2;
+    REGP(0x50) = (u32)(src + half);
+    REGP(0x4c) = (u32)src;
+    REGP(0x48) = REGP(0x54) = (u32)(fg.buf[back] + off);
+    REG(0x58) = n << 6 | words;
+    rows -= n;
+    src += n * bpr;
+    off += n * ROW;
+    if (off >= RING) off -= RING;
+  }
+}
+
+/* ---- the sprites ---- */
+
+#define SPR_WORDS (2 * (2 + 64 * 2 + 2)) /* a pair's two sprites */
+static u16 pairs;
+
+static u32 pen_tab[16];
+
+/* Rygar's colours: 16-pixel strips as attached hardware sprites */
+static void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
+  u16 tiles = 1 << size, strips = size > 1 ? 2 : 1, s, k, h = 8 << size, ty;
+  if (x <= -(s16)h || x >= 256) return;
+  for (s = 0; s < strips; s++) {
+    u16 *a = spr_data[back] + pairs * SPR_WORDS, *b = a + SPR_WORDS / 2, pos, ctl;
+    s16 hx = 0xa0 + x + s * 16, v = y - FIRST + PF_TOP, e = v + h;
+    pairs++;
+    pos = v << 8 | (hx >> 1 & 255);
+    ctl = e << 8 | (v >> 8 & 1) << 2 | (e >> 8 & 1) << 1 | (hx & 1);
+    *a++ = pos; *a++ = ctl;
+    *b++ = pos; *b++ = ctl | 0x80;
+    for (ty = 0; ty < tiles; ty++) {
+      u16 tx = s * 2, ry = flip & 2 ? tiles - 1 - ty : ty;
+      const u8 *l = tile8(K_SPR, (code + part(flip & 1 ? tiles - 1 - tx : tx, ry)) & 4095);
+      const u8 *r = size ? tile8(K_SPR, (code + part(flip & 1 ? tiles - 2 - tx : tx + 1, ry)) & 4095) : 0;
+      s16 step = 4;
+      if (flip & 2) { l += 28; if (r) r += 28; step = -4; }
+      for (k = 0; k < 8; k++) {
+        u32 p = flip & 1 ? eight_flipped(l, pen_tab) : eight(l, pen_tab), q = 0;
+        if (r) { q = flip & 1 ? eight_flipped(r, pen_tab) : eight(r, pen_tab); r += step; }
+        l += step;
+        *a++ = (p >> 16 & 0xff00) | q >> 24;
+        *a++ = (p >> 8 & 0xff00) | (q >> 16 & 255);
+        *b++ = (p & 0xff00) | (q >> 8 & 255);
+        *b++ = (p << 8 & 0xff00) | (q & 255);
+      }
+    }
+    *a++ = 0; *a = 0; *b++ = 0; *b = 0;
+  }
+}
+
+static void sprites(void) {
+  u16 hard[8], nhard = 0, load = 0, i, k;
+  const u8 *s;
+  pairs = 0;
+  /* the body first, then the shield: entries 56, 50, 49, 48 */
+  for (i = 0; i < 4; i++) {
+    static const u8 order[4] = {56, 50, 49, 48};
+    s = SPRITE_RAM + order[i] * 8;
+    if ((s[0] & 4) && !(s[3] & 15) && (s[2] & 3) < 3 && s[4] < 224 && !(s[3] & 0x20)) {
+      k = (s[2] & 3) == 2 ? 2 : 1;
+      if (load + k <= 4) { load += k; hard[nhard++] = order[i]; }
+    }
+  }
+  for (i = 0; i < nhard; i++) {
+    s = SPRITE_RAM + hard[i] * 8;
+    hard_sprite((s[0] & 0xf0) << 4 | s[1], s[2] & 3, s[0] & 3, s[5] - ((s[3] & 0x10) << 4), s[4]);
+  }
+  while (pairs < 4) {
+    u16 *a = spr_data[back] + pairs * SPR_WORDS;
+    a[0] = a[1] = a[SPR_WORDS / 2] = a[SPR_WORDS / 2 + 1] = 0;
+    pairs++;
+  }
+  for (i = 256; i-- > 0; ) {
+    u16 size, code;
+    s16 y;
+    s = SPRITE_RAM + i * 8;
+    if (!(s[0] & 4)) continue;
+    y = s[4] - ((s[3] & 0x20) << 3);
+    if (y >= FIRST + LINES) continue;
+    for (k = 0; k < nhard; k++) if (hard[k] == i) break;
+    if (k < nhard) continue;
+    size = s[2] & 3;
+    code = ((s[0] & 0xf0) << 4 | s[1]) & ~((1 << size * 2) - 1);
+    draw_bob(bob(K_SPR, code, size, s[3] & 15, s[0] & 3), size, s[5] - ((s[3] & 0x10) << 4), y);
+  }
+}
+
+/* ---- text: the HUD's strips are a bitmap of their own, the rest is drawn like bobs ---- */
+
+static u8 hud_dirty[5][32];
+static u8 hud_list[27][8];
+
+/* arcade text row -> row of the HUD bitmap, or -1 */
+static s16 hud_row(u16 r) { return r >= 2 && r < 5 ? r - 2 : r == 28 || r == 29 ? r - 25 : -1; }
+
+static void mark_hud(const u8 *s) {
+  s16 x0, x1, y, y1, x, r;
+  if (!(s[0] & 4)) return;
+  x0 = s[5] - ((s[3] & 0x10) << 4); x1 = x0 + (8 << (s[2] & 3)) - 1;
+  y = s[4]; y1 = y + (8 << (s[2] & 3)) - 1;
+  for (y >>= 3, y1 >>= 3; y <= y1; y++) {
+    r = hud_row(y);
+    if (r >= 0) for (x = x0 >> 3; x <= x1 >> 3; x++) if (x >= 0 && x < 32) hud_dirty[r][x] = 1;
+  }
+}
+
+static void draw_hud_cell(u16 r, u16 c) {
+  u16 row = r < 3 ? r + 2 : r + 25, i = row * 32 + c, y, x, k;
+  u8 at = TEXT_RAM[i + 0x400], *d = hud + r * 8 * 128 + c;
+  const u8 *s = GFX_CHAR + (u32)(TEXT_RAM[i] | (at & 3) << 8) * 32;
+  const u32 *t = colours(K_HUD, at >> 4);
+  u32 px[8][8];
+  for (y = 0; y < 8; y++)
+    for (x = 0; x < 8; x += 2) { u8 b = *s++; px[y][x] = t[b >> 4]; px[y][x + 1] = t[b & 15]; if (b >> 4) px[y][x] |= 0x80; if (b & 15) px[y][x + 1] |= 0x80; }
+  for (k = 0; k < 27; k++) { /* sprites under or over it: the first one wins */
+    const u8 *q = hud_list[26 - k];
+    u16 size = q[2] & 3, h = 8 << size;
+    s16 dx = c * 8 - (q[5] - ((q[3] & 0x10) << 4)), dy = row * 8 - q[4];
+    static u32 own[16];
+    u16 code;
+    if (!(q[0] & 4) || dx <= -8 || dy <= -8 || dx >= (s16)h || dy >= (s16)h) continue;
+    code = ((q[0] & 0xf0) << 4 | q[1]) & ~((1 << size * 2) - 1);
+    for (x = 0; x < 16; x++) own[x] = spread(nearest(pal0[(q[3] & 15) * 16 + x], HUD_PENS, 16));
+    for (y = 0; y < 8; y++)
+      for (x = 0; x < 8; x++) {
+        s16 u = dx + x, v = dy + y;
+        u8 b;
+        if (u < 0 || v < 0 || u >= (s16)h || v >= (s16)h) continue;
+        if (q[0] & 1) u = h - 1 - u;
+        if (q[0] & 2) v = h - 1 - v;
+        b = tile8(K_SPR, (code + part(u >> 3, v >> 3)) & 4095)[(v & 7) * 4 + ((u & 7) >> 1)];
+        b = u & 1 ? b & 15 : b >> 4;
+        if (b && (q[3] < 0x40 || !(px[y][x] & 0x80))) px[y][x] = own[b] | (px[y][x] & 0x80);
+      }
+  }
+  for (y = 0; y < 8; y++) {
+    u32 v = 0;
+    for (x = 0; x < 8; x++) v += v, v |= px[y][x] & 0x7fffff7fUL;
+    d[0] = v >> 24; d[32] = v >> 16; d[64] = v >> 8; d[96] = v;
+    d += 128;
+  }
+}
+
+static void text(u16 redraw) {
+  static u16 changed[512];
+  u16 half, k, n, i, r, c;
+  for (half = 0; half < 2; half++) {
+    n = diff_words(TEXT_RAM + half * 1024, text_shadow + half * 1024, changed);
+    for (k = 0; k < n; k++) {
+      u16 row = changed[k] >> 5;
+      s16 h = hud_row(row);
+      if (h >= 0) hud_dirty[h][changed[k] & 31] = hud_dirty[h][(changed[k] & 31) + 1] = 1;
+      else overlay_new = 1;
+    }
+  }
+  if (redraw) for (r = 0; r < 5; r++) for (c = 0; c < 32; c++) hud_dirty[r][c] = 1;
+  for (i = 0; i < 27; i++) {
+    const u32 *s = (const u32 *)(SPRITE_RAM + (i < 26 ? i : 57) * 8);
+    u32 *o = (u32 *)hud_list[i];
+    if (s[0] != o[0] || s[1] != o[1]) {
+      mark_hud(hud_list[i]);
+      o[0] = s[0]; o[1] = s[1];
+      mark_hud(hud_list[i]);
+    }
+  }
+  for (r = 0, n = 0; r < 5; r++)
+    for (c = 0; c < 32; c++)
+      if (hud_dirty[r][c] && (redraw || n < 12)) { hud_dirty[r][c] = 0; draw_hud_cell(r, c); n++; }
+  if (overlay_new) {
+    overlay_new = noverlay = 0;
+    for (i = 5 * 32; i < 28 * 32; i++)
+      if (!char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8]) overlay[noverlay++] = i;
+    text_hides = noverlay > 400;    /* the game covers the screen with black text */
+    if (text_hides) noverlay = 0;
+  }
+  for (k = 0; k < noverlay; k++) {
+    i = overlay[k];
+    draw_bob(bob(K_TEXT, TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8, 0, TEXT_RAM[i + 0x400] >> 4, 0), 0, (i & 31) * 8, (i >> 5) * 8);
+  }
+}
+
+/* ---- the copper list ---- */
+
+static u16 *cop;
+#define MOVE(r, v) (*cop++ = (r), *cop++ = (v))
+
+static void wait_line(u16 l) {
+  static u16 last;
+  if (l >= 256 && last < 256) { *cop++ = 0xffdf; *cop++ = 0xfffe; }
+  *cop++ = l << 8 | 1; *cop++ = 0xff00;
+  last = l;
+}
+
+static void planes(u16 reg, const u8 *p, u16 n, u16 step) {
+  while (n--) {
+    MOVE(reg, (u32)p >> 16); MOVE(reg + 2, (u32)p);
+    p += ROW; reg += step;
+  }
+}
+
+/* the first line whose bytes start after the ring's end */
+static u16 ring_line(u16 off) { return (u16)(RING - off + LINE - 1) / (u16)LINE; }
+
+static void copper_list(void) {
+  u16 i, y, off[2], end[2], scroll[2];
+  layer *l;
+  cop = copper[back];
+  for (i = 0; i < 8; i++) {
+    u32 p = (u32)(spr_data[back] + (i >> 1) * SPR_WORDS + (i & 1) * (SPR_WORDS / 2));
+    MOVE(0x120 + i * 4, p >> 16); MOVE(0x122 + i * 4, p);
+  }
+  for (i = 0; i < 16; i++) {
+    const u8 *p = PALETTE_RAM + i * 2;
+    MOVE(0x180 + i * 2, HUD_PENS[i]);
+    if (i) MOVE(0x1a0 + i * 2, (p[1] << 4 | (p[0] & 15)) & 0xfff);
+  }
+  MOVE(0x108, 128 - 32); MOVE(0x10a, 128 - 32); MOVE(0x102, 0);
+  MOVE(0x92, 0x48); MOVE(0x94, 0xc0);
+  { const u8 *p = hud; for (i = 0; i < 4; i++, p += 32) { MOVE(0xe0 + i * 4, (u32)p >> 16); MOVE(0xe2 + i * 4, (u32)p); } }
+  wait_line(TOP);
+  MOVE(0x100, 0x4200);
+  wait_line(PF_TOP - 2);
+  MOVE(0x100, 0x0200);
+  for (i = 0; i < 2; i++) {
+    u16 fine;
+    s16 c;
+    l = i ? &bg : &fg;
+    fine = l->x & 15;
+    c = fine ? l->x >> 4 : (l->x >> 4) - 1;
+    scroll[i] = (16 - fine) & 15;
+    off[i] = wrap((u32)l->y * LINE + c * 2);
+    end[i] = ring_line(off[i]);
+    planes(0xe0 + i * 4, l->buf[i ? 0 : back] + off[i], 3, 8);
+  }
+  MOVE(0x102, scroll[1] << 4 | scroll[0]);
+  MOVE(0x108, LINE - 34); MOVE(0x10a, LINE - 34);
+  MOVE(0x92, 0x40); MOVE(0x94, 0xc0);
+  for (i = 0; i < 7; i++) MOVE(0x182 + i * 2, text_hides ? 0 : pens_fg[i]);
+  for (y = 0; y < LINES; ) {
+    u16 next = LINES, row = ((bg.y + y) & 255) >> 4;
+    const u16 *p = pens_bg + row * 8;
+    if (!y || !((bg.y + y) & 15)) {
+      MOVE(0x180, 0);
+      for (i = 1; i < 8; i++) MOVE(0x190 + i * 2, text_hides ? 0 : p[i]);
+    }
+    for (i = 0; i < 2; i++) if (y && y == end[i]) {
+      l = i ? &bg : &fg;
+      planes(0xe0 + i * 4, l->buf[i ? 0 : back] + off[i] + (u32)y * LINE - RING, 3, 8);
+    }
+    if (!y) { wait_line(PF_TOP); MOVE(0x100, 0x6600); }
+    for (i = 0; i < 2; i++) if (end[i] > y && end[i] < next) next = end[i];
+    i = y + 16 - ((bg.y + y) & 15);
+    if (i < next) next = i;
+    y = next;
+    if (y < LINES) { *cop++ = (PF_TOP + y - 1) << 8 | 0xd1; *cop++ = 0xfffe; }
+  }
+  wait_line(PF_BOT);
+  MOVE(0x100, 0x0200);
+  for (i = 0; i < 16; i++) MOVE(0x180 + i * 2, HUD_PENS[i]);
+  MOVE(0x108, 128 - 32); MOVE(0x10a, 128 - 32); MOVE(0x102, 0);
+  MOVE(0x92, 0x48); MOVE(0x94, 0xc0);
+  { const u8 *p = hud + 24 * 128; for (i = 0; i < 4; i++, p += 32) { MOVE(0xe0 + i * 4, (u32)p >> 16); MOVE(0xe2 + i * 4, (u32)p); } }
+  wait_line(PF_BOT + 2);
+  MOVE(0x100, 0x4200);
+  wait_line(PF_BOT + 18);
+  MOVE(0x100, 0x0200);
+  *cop++ = 0xffff; *cop++ = 0xfffe;
+}
+
+/* ---- */
+
+/* The game loads some colours when a round starts. Returns
+ * bit 0 if the foreground's changed, bit 1 the background's, and marks the tables. */
+static u16 follow_palette(void) {
+  static u16 changed[512];
+  const u8 *p = PALETTE_RAM + 0x400;
+  u16 n = diff_words(p, pal_shadow, changed), k, r = 0, i;
+  u16 c = PALETTE_RAM[0x201] << 4 | (PALETTE_RAM[0x200] & 15);
+  if (c != pal0[0x100]) {               /* what shows where the background is empty */
+    pal0[0x100] = c;
+    for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
+    r = 2;
+  }
+  for (k = 0; k < n; k++) {
+    u16 a = changed[k];
+    pal0[0x200 + (a >> 1)] = p[a + 1] << 4 | (p[a] & 15);
+    if (a < 0x200) { tab_ok[K_FG][a >> 5] = 0; r |= 1; }
+    else { for (i = 0; i < 16; i++) tab_bg_ok[i][(a >> 5) - 16] = 0; r |= 2; }
+  }
+  return r;
+}
+
+static void change_set(s16 n) {
+  u16 i, k;
+  set = n;
+  pens_fg = palettes + n * 135;
+  pens_bg = pens_fg + 7;
+  for (k = 0; k < 3; k++) for (i = 0; i < 16; i++) tab_ok[k][i] = 0;
+  for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
+  flush_tiles();
+  flush_bobs();
+}
+
+static void draw(void) {
+  u16 k, redraw = 0, recolour = follow_palette();
+  s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
+  if (want > 27) want = 26;
+  if (!want && !pal0[0x30f]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
+  if (want != set) { wait_blit(); change_set(want); redraw = 1; }
+  else if (recolour) flush_tiles();
+  for (k = 0; k < ndirty[back]; k++) restore(&dirty[back][k]);
+  ndirty[back] = 0;
+  wait_blit();
+  update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
+  update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
+  bob_flushed = 0;
+  sprites();
+  text(redraw);
+  wait_blit();
+  repeat_start(fg.buf[back]);
+  repeat_start(bg.buf[0]);
+  copper_list();
+}
+
+static void inputs(void) {
+  static u8 pressed, coin, start;
+  u16 j = REG(0x0c);
+  u8 joy = 0, but = 0, fire = !(CIAA(0) & 0x80);
+  if (j & 0x200 || key_down[0x4f]) joy |= 1;
+  if (j & 2 || key_down[0x4e]) joy |= 2;
+  if ((j ^ j << 1) & 2 || key_down[0x4d]) joy |= 4;
+  if ((j ^ j << 1) & 0x200 || key_down[0x4c]) { joy |= 8; but |= 2; }
+  if (fire || key_down[0x63]) but |= 1;
+  if (!(REG(0x16) & 0x4000) || key_down[0x64] || key_down[0x40]) but |= 2;
+  INPUTS[0] = joy;
+  INPUTS[1] = but;
+  /* fire on the title screen puts in a coin and starts; so do the keys 5 and 1 */
+  if (fire && !pressed && !(*Z80(0xc029) & 1)) { coin = 4; start = 60; }
+  pressed = fire;
+  INPUTS[4] = (coin || key_down[5] ? 8 : 0) | ((start && start < 5) || key_down[1] ? 2 : 0);
+  if (coin) coin--;
+  if (start) start--;
+}
+
+int main(void) {
+  u8 *m = (u8 *)WORK;
+  u16 i, flip;
+  const u8 *p = (const u8 *)BANKED + 0x6800;
+  u32 *w;
+  for (w = (u32 *)WORK; w < (u32 *)VARS; ) *w++ = 0;
+  for (i = 0; i < 1024; i++, p += 2) pal0[i] = p[1] << 4 | (p[0] & 15);
+  p = (const u8 *)BANKED + 0x6c00;
+  for (i = 0; i < 1024; i++) pal_shadow[i] = p[i];
+  for (i = 0; i < 1024; i++) {
+    const u32 *c = (const u32 *)(GFX_CHAR + (u32)i * 32);
+    char_blank[i] = !(c[0] | c[1] | c[2] | c[3] | c[4] | c[5] | c[6] | c[7]);
+  }
+  for (i = 0; i < 16; i++) pen_tab[i] = spread(i);
+  for (i = 0; i < 3; i++, m += RING_MEM) fg.buf[i] = m;
+  bg.buf[0] = m; m += RING_MEM;
+  fg.nbuf = 3; bg.nbuf = 1; bg.bg = 1;
+  fg.ram = FG_RAM; bg.ram = BG_RAM;
+  hud = m; m += 40 * 128;
+  for (i = 0; i < 2; i++) {
+    copper[i] = (u16 *)m; m += 0x800;
+    spr_data[i] = (u16 *)m; m += 4 * SPR_WORDS * 2;
+  }
+  pool_start = m; m += TILE_POOL;
+  bob_start = m;
+  INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;
+  game_boot();
+  for (i = 0; i < SELF_TEST; i++) game_tick_c();
+
+  REG(0x8e) = TOP << 8 | 0xa1; REG(0x90) = ((PF_BOT + 18) & 255) << 8 | 0xa1;
+  REG(0x104) = 0x24; REG(0x1fc) = 0; REG(0x34) = 0xff00;
+  REG(0x96) = 0x8640; /* the blitter alone at first */
+  draw();
+  REGP(0x80) = (u32)copper[0];
+  REG(0x88) = 0;
+  REG(0x96) = 0x87e0;
+  REG(0x9a) = 0xc020;
+  back = 1;
+  flip = vblanks;
+  for (;;) {
+    inputs();
+    game_tick_c();
+    game_tick_c();
+    while (vblanks == flip) ; /* the last picture is up, the other buffer free */
+    draw();
+    while ((u16)(vblanks - flip) < 2) ;
+    REGP(0x80) = (u32)copper[back];
+    flip = vblanks;
+    back ^= 1;
+  }
+}

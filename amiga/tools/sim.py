@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Runs build/rygar.bin on a bare 68000 with just enough of an Amiga around it: a blitter
+that takes no time, the copper, dual playfield and sprites as the engine uses them.
+For looking at pictures next to the arcade's, and for finding out where the time goes.
+
+usage: sim.py romdir pictures out.png [first [every]] [--demo N] [--profile]
+"""
+import collections, os, subprocess, sys
+import numpy as np
+import machine68k as M
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools')]
+import rygar_emu
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUILD = os.path.join(HERE, '..', 'build')
+FRAME = 141867                                  # cycles in a 50 Hz frame
+
+
+class Sim:
+    def __init__(self, romdir):
+        R = rygar_emu.load_roms(romdir)
+        self.sym = {}
+        for l in subprocess.check_output(['m68k-linux-gnu-nm', '-n', BUILD + '/rygar.elf'], text=True).split('\n'):
+            w = l.split()
+            if len(w) == 3: self.sym[w[2]] = int(w[0], 16)
+        self.m = M.Machine(M.CPUType.M68000, 2048)
+        self.mem, self.cpu = self.m.mem, self.m.cpu
+        self.reg = collections.defaultdict(int)
+        self.cycles, self.pictures, self.on_picture, self.blits = 0, 0, None, []
+        self.joy, self.fire, self.button2 = 0, False, False
+        r = lambda a: self.read(a & 0x1fe)
+        self.mem.set_special_range_read_funcs(0xdf0000, 1, lambda a: self.read(a & 0x1fe) >> (0 if a & 1 else 8) & 255, r,
+                                              lambda a: r(a) << 16 | r(a + 2))
+        self.mem.set_special_range_write_funcs(0xdf0000, 1, lambda a, v: None, lambda a, v: self.write(a & 0x1fe, v),
+                                               lambda a, v: (self.write(a & 0x1fe, v >> 16), self.write((a & 0x1fe) + 2, v & 65535)))
+        cia = lambda a: 0x7f if a & 0xfff == 1 and self.fire else 0xff
+        self.mem.set_special_range_read_funcs(0xbf0000, 1, cia, cia, cia)
+        self.mem.set_special_range_write_funcs(0xbf0000, 1, *[lambda a, v: None] * 3)
+        for a, b in ((0x1000, open(BUILD + '/rygar.bin', 'rb').read()), (0x20000, R['banked']), (0x28000, R['fixed'][0x8000:]),
+                     (0x30000, R['fixed'][:0x8000]), (0x38000, R['char']), (0x40000, R['fg']), (0x60000, R['bg']), (0x80000, R['spr'])):
+            self.mem.w_block(a, bytes(b))
+        self.cpu.w_sr(0x2700); self.cpu.w_sp(0xfe000); self.cpu.w_pc(0x1000)
+
+    def read(self, r):
+        if r == 0x0c: return self.joy
+        if r == 0x16: return 0xbfff if self.button2 else 0xffff
+        if r == 6: return self.cycles >> 3 & 0xffff
+        return 0
+
+    def ptr(self, r): return (self.reg[r] << 16 | self.reg[r + 2]) & 0xffffe
+
+    def write(self, r, v):
+        self.reg[r] = v
+        if r == 0x58: self.blit()
+        if r == 0x180 and v == 0xf00: raise SystemExit('crash')
+        if r == 0x82:
+            self.pictures += 1
+            if self.on_picture: self.on_picture(self)
+
+    def blit(self):
+        g = self.reg
+        h, w = g[0x58] >> 6 or 1024, g[0x58] & 63 or 64
+        self.blits.append((h, w, bin(g[0x40] >> 8 & 15).count('1')))
+        def rows(p, mod): return p + np.arange(h)[:, None] * (2 * w + (mod ^ 0x8000) - 0x8000) + np.arange(w)[None, :] * 2
+        def fetch(p, mod):
+            a = rows(p, mod); lo = int(a.min()); hi = int(a.max()) + 2
+            d = np.frombuffer(self.mem.r_block(lo, hi - lo), '>u2')
+            return d[(a - lo) >> 1].astype(np.uint32)
+        def shift(d, s):
+            f = d.reshape(-1); return ((np.concatenate((f[:1] * 0, f[:-1])) << 16 | f) >> s & 0xffff).reshape(h, w)
+        con = g[0x40]; A = B = C = np.zeros((h, w), np.uint32)
+        if con & 0x800:
+            A = fetch(self.ptr(0x50), g[0x64]).copy(); A[:, 0] &= g[0x44]; A[:, -1] &= g[0x46]; A = shift(A, con >> 12)
+        if con & 0x400: B = shift(fetch(self.ptr(0x4c), g[0x62]), g[0x42] >> 12)
+        if con & 0x200: C = fetch(self.ptr(0x48), g[0x60])
+        D = np.zeros((h, w), np.uint32)
+        for i in range(8):
+            if con >> i & 1: D |= (A if i & 4 else ~A) & (B if i & 2 else ~B) & (C if i & 1 else ~C)
+        a = rows(self.ptr(0x54), g[0x66]); D = (D & 0xffff).astype('>u2')
+        for y in range(h): self.mem.w_block(int(a[y, 0]), D[y].tobytes())
+
+    def picture(self, cop=None):
+        """the display as the copper list makes it, 256 x 230 from raster line 42"""
+        mem = np.frombuffer(self.mem.r_block(0, 0x100000), np.uint8)
+        w16 = lambda a: int(mem[a]) << 8 | int(mem[a + 1])
+        g = dict(self.reg); p = cop or self.ptr(0x80); out = np.zeros((230, 256, 3), np.uint8); late = 0; spr = None
+        for line in range(42, 272):
+            while True:
+                a, b = w16(p), w16(p + 2)
+                if a & 1:
+                    if a == 0xffff: break
+                    if a == 0xffdf: late = 256; p += 4; continue
+                    at = (a >> 8) + late + ((a & 0xfe) > 0x80)
+                    if at > line: break
+                    p += 4
+                else: g[a] = b; p += 4
+            get = lambda r: (g.get(r, 0) << 16 | g.get(r + 2, 0)) & 0xffffe
+            if spr is None:
+                spr = [get(0x120 + 4 * i) for i in range(8)]
+            col = [g.get(0x180 + 2 * i, 0) for i in range(32)]
+            n = g.get(0x100, 0) >> 12 & 7
+            pix = np.zeros((6, 256), np.uint8)
+            words = (g.get(0x94, 0) - g.get(0x92, 0) >> 3) + 1
+            for k in range(n):
+                q = get(0xe0 + 4 * k)
+                bits = np.unpackbits(mem[q:q + 2 * words])
+                q += 2 * words + g[0x108 + 2 * (k & 1)]; g[0xe0 + 4 * k] = q >> 16; g[0xe2 + 4 * k] = q & 65535
+                d = g.get(0x102, 0) >> (4 * (k & 1)) & 15
+                x0 = (0x48 - g[0x92]) * 2           # pixels fetched before the window
+                s = np.concatenate((np.zeros(16, np.uint8), bits, np.zeros(64, np.uint8)))[16 + x0 - d:][:256]
+                pix[k] = s
+            if g.get(0x100, 0) & 0x400:
+                f = pix[0] | pix[2] << 1 | pix[4] << 2; b = pix[1] | pix[3] << 1 | pix[5] << 2
+                idx = np.where(f > 0, f, np.where(b > 0, b + 8, 0))
+            else: idx = pix[0] | pix[1] << 1 | pix[2] << 2 | pix[3] << 3
+            if n:
+                for i in range(6, -1, -2):
+                    q = spr[i]; pos, ctl = w16(q), w16(q + 2)
+                    v0, v1 = pos >> 8 | (ctl & 4) << 6, ctl >> 8 | (ctl & 2) << 7
+                    if v0 <= line < v1:
+                        r0, r1 = q + 4 + 4 * (line - v0), spr[i + 1] + 4 + 4 * (line - v0)
+                        px = sum(np.unpackbits(mem[a:a + 2]) << k for k, a in enumerate((r0, r0 + 2, r1, r1 + 2)))
+                        x = ((pos & 255) << 1 | ctl & 1) - 0xa0
+                        for k in range(16):
+                            if px[k] and 0 <= x + k < 256: idx[x + k] = 16 + px[k]
+            c = np.array(col)[idx] if n else np.full(256, col[0])
+            out[line - 42] = np.stack((c >> 8 & 15, c >> 4 & 15, c & 15), -1) * 17
+        return out
+
+    def run(self, frames, prof=None):
+        v = self.sym['_vblanks']
+        for _ in range(frames):
+            if prof is None: self.cpu.execute(FRAME)
+            else:
+                for _ in range(FRAME // 200): self.cpu.execute(200); prof[self.cpu.r_pc()] += 1
+            self.cycles += FRAME
+            self.mem.w16(v, self.mem.r16(v) + 1 & 0xffff)
+
+    def z80(self, a, n=1): return self.mem.r_block(0x30000 + ((a ^ 0x8000) - 0x8000), n)
+
+
+def main():
+    from PIL import Image
+    import bisect
+    a = [x for x in sys.argv[1:] if x[:2] != '--']
+    n, first, every = int(a[1]), int(a[3]) if len(a) > 3 else 0, int(a[4]) if len(a) > 4 else 25
+    s = Sim(a[0]); pics = []; emu = rygar_emu.Rygar(a[0])
+    names = sorted((v, k) for k, v in s.sym.items() if v < s.sym['__bss_start']); keys = [x[0] for x in names]
+    prof = collections.Counter() if '--profile' in sys.argv else None
+    log = []
+    def got(sim):
+        log.append((sim.cycles, list(sim.blits))); sim.blits.clear()
+        k = sim.pictures - first
+        if k >= 0 and k % every == 0:
+            emu.ram[:] = np.frombuffer(sim.z80(0xc000, len(emu.ram)), np.uint8)
+            emu.scroll[:] = np.frombuffer(sim.z80(0xf810, 6), np.uint8)
+            pics.append((sim.picture(), np.array(Image.fromarray(emu.picture()).convert('RGB'))))
+    s.on_picture = got
+    while s.pictures < first + n * every and s.cycles < 6000 * FRAME: s.run(1, prof if s.pictures >= first else None)
+    print('pictures', s.pictures, 'after', s.cycles // FRAME, 'frames')
+    late = [(y[0] - x[0]) // FRAME for x, y in zip(log[first:], log[first + 1:])]
+    print('frames per picture:', dict(collections.Counter(late)))
+    W = 6                                       # ours, and below it the arcade's
+    im = Image.new('RGB', (W * 260, (len(pics) + W - 1) // W * 450))
+    for i, (p, q) in enumerate(pics):
+        im.paste(Image.fromarray(p), (i % W * 260, i // W * 450)); im.paste(Image.fromarray(q), (i % W * 260, i // W * 450 + 228))
+    im.save(a[2])
+    if prof:
+        t = collections.Counter()
+        for pc, c in prof.items():
+            i = bisect.bisect_right(keys, pc) - 1
+            nm = names[i][1] if i >= 0 else '?'
+            t[nm if nm[0] == '_' and nm in C_NAMES(s) else 'game'] += c
+        tot = sum(t.values()); np_ = max(1, s.pictures - first)
+        for k, c in t.most_common(25): print('%-16s %5.1f%% %8d cycles a picture' % (k, 100 * c / tot, c * 200 // np_))
+
+
+def C_NAMES(s):
+    return set(l.split()[2] for l in subprocess.check_output(['m68k-linux-gnu-nm', BUILD + '/main.o'], text=True).split('\n')
+               if len(l.split()) == 3) | {'_diff_words', '_put_tile'}
+
+
+if __name__ == '__main__': main()

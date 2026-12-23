@@ -1,0 +1,45 @@
+/* The custom chips, the memory map and the arcade's memory as the engine sees them. */
+#ifndef HW_H
+#define HW_H
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned long u32;
+typedef signed char s8;
+typedef short s16;
+typedef long s32;
+
+#define REG(o) (*(volatile u16 *)(0xdff000 + (o)))
+#define REGP(o) (*(volatile u32 *)(0xdff000 + (o)))
+#define CIAA(o) (*(volatile u8 *)(0xbfe001 + ((o) << 8)))
+
+/* Memory, all chip RAM. The boot block loads everything up to WORK. */
+#define BANKED 0x20000 /* the arcade's banked ROM */
+#define IMAGE 0x30000  /* the middle of the Z80's address space, see transz80.py */
+#define GFX 0x38000    /* characters, foreground, background and sprites as in the ROMs */
+#define WORK 0xa0000
+#define VARS 0xea000     /* the variables, see link.ld; stacks from f8000 */
+
+#define GFX_CHAR ((const u8 *)GFX)
+#define GFX_FG (GFX_CHAR + 0x8000)
+#define GFX_BG (GFX_FG + 0x20000)
+#define GFX_SPR (GFX_BG + 0x20000)
+
+#define Z80(a) ((u8 *)(IMAGE + (s16)(a)))
+#define TEXT_RAM Z80(0xd000)
+#define FG_RAM Z80(0xd800)
+#define BG_RAM Z80(0xdc00)
+#define SPRITE_RAM Z80(0xe000)
+#define PALETTE_RAM Z80(0xe800)
+#define INPUTS Z80(0xf800)
+#define SCROLL Z80(0xf810)
+
+/* start.s, rt.s */
+extern volatile u16 vblanks;
+extern volatile u8 key_down[128];
+void game_boot(void);
+void game_tick_c(void);
+u16 diff_words(const u8 *now, u8 *shadow, u16 *list); /* 1K: offsets of the words that changed */
+void put_tile(const u16 *src, u8 *dst);
+
+#endif
