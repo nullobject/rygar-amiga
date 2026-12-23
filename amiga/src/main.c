@@ -213,31 +213,35 @@ static void flush_tiles(void) {
 static u16 flip;                  /* when the picture on the screen went up */
 static u16 converted;             /* tiles so far */
 
+/* converts a tile that is not there yet, into entry h of the table */
+static __attribute__((noinline)) const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h) {
+  u16 code = key & 1023, y;
+  const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
+  const u32 *t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
+  u8 *d;
+  if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code; }
+  d = pool;
+  pool += 96;
+  converted++;
+  l->key[h] = key;
+  l->slot[h] = d - pool_start;
+  for (y = 0; y < 16; y++) {
+    u32 a = eight(s, t), b = eight(s + 32, t);
+    d[0] = a >> 24; d[1] = b >> 24; d[2] = a >> 16; d[3] = b >> 16; d[4] = a >> 8; d[5] = b >> 8;
+    d += 6;
+    s += y == 7 ? 36 : 4;
+  }
+  return (const u16 *)(pool_start + l->slot[h]);
+}
+
 static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
   u16 key, h;
+  const u16 *keys = l->key;
   code |= (attr & 3) << 8;
   key = code | row << 10;
   h = (code ^ row << 6) & 1023;
-  while (l->key[h] != key) {
-    if (l->key[h] == 0xffff) {
-      const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
-      const u32 *t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
-      u8 *d;
-      u16 y;
-      if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code & 1023; }
-      d = pool;
-      pool += 96;
-      converted++;
-      l->key[h] = key;
-      l->slot[h] = d - pool_start;
-      for (y = 0; y < 16; y++) {
-        u32 a = eight(s, t), b = eight(s + 32, t);
-        d[0] = a >> 24; d[1] = b >> 24; d[2] = a >> 16; d[3] = b >> 16; d[4] = a >> 8; d[5] = b >> 8;
-        d += 6;
-        s += y == 7 ? 36 : 4;
-      }
-      break;
-    }
+  while (keys[h] != key) {
+    if (keys[h] == 0xffff) return new_tile(l, row, key, attr, h);
     h = (h + 1) & 1023;
   }
   return (const u16 *)(pool_start + l->slot[h]);
@@ -310,9 +314,7 @@ static void draw_column(layer *l, s16 c) {
 }
 
 static void repeat_start(u8 *b, u16 ring) {
-  u32 *s = (u32 *)b, *d = (u32 *)(b + ring);
-  u16 n;
-  for (n = 0; n < 2 * LINE / 4; n++) *d++ = *s++;
+  copy_longs((u32 *)(b + ring), (u32 *)b, 2 * LINE / 4);
 }
 
 /* A column of new tiles takes longer to convert than a picture has: gets those of the two
@@ -836,7 +838,7 @@ make:
 
 /* a sprite in Rygar's colours: strips as attached hardware sprites */
 static void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
-  u16 strips = size > 1 ? 2 : 1, s, k, h = 8 << size, lines = h, skip = 0;
+  u16 strips = size > 1 ? 2 : 1, s, h = 8 << size, lines = h, skip = 0;
   if (x <= -(s16)h || x >= 256 || y >= FIRST + LINES || y + (s16)h <= FIRST + curtain) return;
   if (y < FIRST + curtain) { skip = FIRST + curtain - y; lines -= skip; y = FIRST + curtain; }     /* not over the HUD */
   if (y + lines > FIRST + LINES) lines = FIRST + LINES - y;
@@ -848,10 +850,9 @@ static void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
     pairs++;
     *a++ = ctl;
     *b++ = ctl | 0x80;
-    for (k = 0; k < lines; k++) *a++ = p[skip + k];
-    p += h;
-    for (k = 0; k < lines; k++) *b++ = p[skip + k];
-    *a = 0; *b = 0;
+    copy_longs(a, p + skip, lines);
+    copy_longs(b, p + skip + h, lines);
+    a[lines] = 0; b[lines] = 0;
   }
 }
 

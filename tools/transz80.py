@@ -119,7 +119,8 @@ class Unit:
 
 
 # Hot spots written by hand: at the address the code to put in, which carries on at the second
-# address with no register the arcade code still needs changed.
+# address with no register the arcade code still needs changed (the same address: the
+# code only deals with the common case first; None: it returns).
 NATIVE = {
     # the sprite list's entries of enemies: 24 of 6 bytes from the first four parts of the
     # six 48-byte objects at C589, and 19 from the 32-byte objects at C6A9; the two bytes
@@ -152,6 +153,124 @@ NATIVE = {
 	lea 26(a0),a0
 	dbra d7,.small
 	jbra L_004F4'''),
+    # which column of the map an object is over: HL += E = ((x + 16 + scroll) & 1FF) >> 4
+    0x02800: (None, '''
+	moveq #0,d2
+	move.b 8(a2),d2
+	btst #4,6(a2)
+	beq.s .left
+	add.w #256,d2
+.left:	move.b $c049-$10000(a4),-(sp)
+	move.w (sp)+,d0
+	move.b $c048-$10000(a4),d0
+	add.w d0,d2
+	add.w #16,d2
+	and.w #511,d2
+	lsr.w #4,d2
+	move.b d2,d0
+	move.b d2,d1
+	and.b #15,d1
+	add.w d2,d3
+	rts'''),
+    # Rygar against the enemies: free slots
+    0x04174: (0x04174, '''
+.free:	move.b (a4,d3.w),d7
+	and.b #$c1,d7
+	subq.b #1,d7
+	beq.s .used
+	add.w #32,d3
+	lea 32(a3),a3
+	subq.b #1,39(a2)
+	bne.s .free
+	jbra L_044C7
+.used:'''),
+    # the six large objects: free slots
+    0x0655D: (0x0655D, '''
+.free:	move.b (a2),d7
+	and.b #$c1,d7
+	bne.s .used
+	add.w d2,a2
+	sub.w #$100,d1
+	cmp.w #$100,d1
+	bcc.s .free
+	rts
+.used:'''),
+    # an object low on the screen: is it over one of the tiles at 7113 (A = 3) or 7119 (A = 2)?
+    0x06FE3: (0x07014, '''
+	moveq #1,d5
+	and.b d1,d5
+	move.w #$d960,d3
+	jbsr L_02800
+	move.b (a4,d3.w),d0
+	lea $7113(a4),a0
+	moveq #1,d7
+	tst.b d5
+	beq.s .deep
+	moveq #5,d7
+.deep:	cmp.b (a0)+,d0
+	dbeq d7,.deep
+	beq.s .three
+	lea $7119(a4),a0
+	moveq #1,d7
+	tst.b d5
+	beq.s .edge
+	moveq #6,d7
+.edge:	cmp.b (a0)+,d0
+	dbeq d7,.edge
+	bne L_07014
+	moveq #2,d0
+	addq.l #2,sp
+	jbra L_0708F
+.three:	moveq #3,d0
+	addq.l #2,sp
+	jbra L_0708F'''),
+    # is an object (IX) next to one of the player's six sprites (C906, or C936), less than
+    # B across: A = 1 and no carry, or carry
+    0x07014: (0x0708B, '''
+	move.w (sp)+,d1
+	lsr.w #8,d1
+	lea $c906-$10000(a4),a3
+	move.b $c031-$10000(a4),-(sp)
+	move.w (sp)+,d3
+	move.b $c030-$10000(a4),d3
+	btst #1,(a4,d3.w)
+	beq.s .first
+	lea 48(a3),a3
+.first:	moveq #0,d2
+	move.b 8(a2),d2
+	btst #4,6(a2)
+	beq.s .left
+	add.w #256,d2
+.left:	add.w #32,d2
+	and.w #511,d2
+	move.b 7(a2),d5
+	moveq #5,d7
+.sprite: btst #2,2(a3)
+	beq.s .next
+	move.b 6(a3),d0
+	add.b #30,d0
+	cmp.b d5,d0
+	bcs.s .next
+	sub.b #60,d0
+	cmp.b d5,d0
+	bcc.s .next
+	moveq #0,d3
+	move.b 7(a3),d3
+	btst #4,5(a3)
+	beq.s .near
+	add.w #256,d3
+.near:	add.w #32,d3
+	and.w #511,d3
+	sub.w d2,d3
+	bpl.s .right
+	not.w d3
+.right:	cmp.w d1,d3
+	bcs.s .hit
+.next:	addq.l #8,a3
+	dbra d7,.sprite
+	jbra L_0708B
+.hit:	moveq #1,d0
+	jbra L_0708F'''),
 }
 
 
