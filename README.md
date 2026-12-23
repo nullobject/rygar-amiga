@@ -16,6 +16,13 @@ from them (listings, translated code, graphics, disks) stay out of the repositor
 | `tools/transz80.py` | translates the Z80 program to 68000 assembly |
 | `amiga/src/rt.s` | runtime of the translated code (main program and interrupt as two threads) |
 | `tools/verify68k.py`, `fuzz68k.py` | run the 68000 code next to the arcade and compare all of RAM every frame |
+| `tools/sound_core.c`, `sound.py` | the arcade's sound board: its Z80 program with models of the YM3526 and MSM5205 |
+| `tools/samples.py` | machine states from every round and screen, for the palettes |
+| `amiga/src/main.c`, `start.s` | the engine: playfields, bobs, sprites, copper lists; entry and interrupts |
+| `amiga/src/audio.c` | the sound program and the FM channels on Paula |
+| `amiga/tools/palettes.py`, `sounds.py` | make the colours, and the waves, volume tables and samples |
+| `amiga/tools/sim.py` | runs the Amiga program on a bare 68000: pictures next to the arcade's, profiles |
+| `amiga/tools/checksound.py` | the Amiga's sound next to the arcade's: same notes at the same ticks, or WAV files |
 | `tools/mockup.py` | the arcade picture within OCS colour limits |
 
 ## Checking the translation
@@ -32,7 +39,25 @@ sides; `ld a,r` (the game's random numbers) is replayed from the arcade side.
 Runs with `types` make the arcade program itself crash for some types, because it
 uses the type as an index elsewhere; the two sides then differ in how they crash.
 
+## Building the disk
+
+    python3 tools/samples.py roms                      # once: a few minutes
+    cd amiga
+    python3 tools/palettes.py ../roms build/palettes.bin
+    sh build.sh                                        # build/rygar.adf
+
+Needs m68k-linux-gnu gcc and binutils. It boots on an A500 with 1 MB of chip memory. Joystick
+in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts.
+
 ## Display
 
 Dual playfield: the background on its own playfield (8 colours) with hardware
-parallax, the foreground and enemies on the other (7 colours).
+parallax, the foreground and enemies on the other (7 colours). The copper changes both
+every 16 lines. Rygar is made of hardware sprites.
+
+## Sound
+
+`audio.c` plays the arcade's own tracks: 9 of music and 9 of effects on 9 FM channels, 122
+ticks a second. The loudest four go to Paula, effects first. Each FM instrument is up to four
+looped waves and a volume table. Waves and samples lie where the Z80 code was, which nothing
+reads after the translation.

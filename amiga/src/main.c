@@ -1245,6 +1245,22 @@ static u16 follow_palette(void) {
   return r;
 }
 
+/* The layers whose colours changed, once a fade is over: new colours mean drawing it all.
+ * Colours that never rest are followed now and then */
+static u8 fading;
+static u16 settled(u16 look) {
+  static u8 pending, waited;
+  u16 r;
+  if (!look && !pending) return 0;
+  r = follow_palette();
+  pending |= r;
+  if (!pending) return 0;
+  if (r && ++waited < 60) { fading = 1; return 0; }
+  r = pending;
+  pending = waited = fading = 0;
+  return r;
+}
+
 static void change_set(s16 n) {
   u16 i, k;
   set = n;
@@ -1278,13 +1294,13 @@ static void draw(void) {
   static s32 last_x;
   static s16 last_y;
   u8 playing = *Z80(0xc029) & 1 && set >= 0 && !text_hides;
-  u16 redraw = 0, recolour = !(++phase & 7) || !playing ? follow_palette() : 0;
+  u16 redraw = 0, recolour = settled(!(++phase & 7) || !playing);
   s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
   if (want > 27) want = 26;
-  if (noverlay >= 20 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
+  if (noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
   if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
-  if (!want && !pal0[0x30f]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
-  if (want != set) { wait_blit(); change_set(want); redraw = 1; }
+  if (!want && !pal0[0x30f] && pal0[0x100]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
+  if (want != set && (!fading || set < 0)) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) flush_tiles();
   /* drawing everything takes a while: black out the picture on the screen */
   if ((redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
