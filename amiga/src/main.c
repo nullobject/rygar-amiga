@@ -44,16 +44,18 @@ static u8 *pool, *pool_start, *bob_pool, *bob_start;
 static u16 pal0[1024];           /* the arcade's palette, 12 bits, as the tiles are drawn */
 static u32 pal_shadow[256];      /* the tilemaps' part of its palette memory */
 static u8 text_hides;            /* text covers everything */
-static const u16 *pens_fg, *pens_bg; /* this round's: 7, and 16 x 8 */
+#define SET (7 + 16 * 7 + 16 * 8)
+static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
 extern const u16 palettes[];
-#define HUD_PENS (palettes + 29 * 135)
+#define HUD_PENS (palettes + 29 * SET)
 static u32 tab[5][16][16];       /* per kind and colour: pixel -> plane bits, a byte each */
 static u32 tab_bg[16][16][16];
-static u8 tab_ok[5][16], tab_bg_ok[16][16];
-enum { K_FG, K_SPR, K_TEXT, K_HUD, K_HUDSPR };
+static u8 tab_fg[16][16][16];     /* for the foreground just pens: row, colour, pixel */
+static u8 tab_ok[5][16], tab_bg_ok[16][16], tab_fg_ok[16][16];
+enum { K_NONE, K_SPR, K_TEXT, K_HUD, K_HUDSPR };
 
 static u16 *copper[2];
-static u32 pen_moves[17][8];     /* this round's colours of the background, as copper moves */
+static u32 fg_moves[16][7], pen_moves[16][8]; /* this round's colours, as copper moves */
 #ifndef SHOW_RATE
 static u8 *hud;
 #endif
@@ -104,12 +106,14 @@ static void show_times(void) {
 
 /* ---- colours ---- */
 
+/* lightness and two hues matter; tools/palettes.py measures the same way */
 static u16 nearest(u16 c, const u16 *pens, u16 n) {
   u16 best = 0, k, bd = 65535;
   s16 r = c >> 8, g = c >> 4 & 15, b = c & 15;
   for (k = 0; k < n; k++) {
     s16 dr = r - (pens[k] >> 8), dg = g - (pens[k] >> 4 & 15), db = b - (pens[k] & 15);
-    u16 d = (u16)(9 * dr * dr) + (u16)(16 * dg * dg) + (u16)(4 * db * db);
+    s16 l = 2 * dr + 4 * dg + db, m = 3 * (dr - dg), y = 3 * db - dr - 2 * dg;
+    u16 d = (u16)(l * l) + (u16)(m * m) + (u16)(y * y);
     if (d < bd) { bd = d; best = k; }
   }
   return best;
@@ -123,14 +127,29 @@ static u32 spread(u16 pen) {
 static const u32 *colours(u16 kind, u16 colour) {
   u32 *t = tab[kind][colour];
   if (!tab_ok[kind][colour]) {
-    const u16 *p = pal0 + (kind == K_FG ? 0x200 : kind == K_SPR || kind == K_HUDSPR ? 0 : 0x100) + colour * 16;
+    const u16 *p = pal0 + (kind == K_SPR || kind == K_HUDSPR ? 0 : 0x100) + colour * 16;
     u16 i;
     tab_ok[kind][colour] = 1;
     t[0] = 0;
     for (i = 1; i < 16; i++)
       if (kind >= K_HUD) t[i] = spread(nearest(p[i], HUD_PENS, 16));
-      else t[i] = spread(nearest(p[i], pens_fg, 7) + 1 + 8); /* plane 3: the mask */
+      else t[i] = spread(nearest(p[i], pens_bob, 7) + 1 + 8); /* plane 3: the mask */
   }
+  return t;
+}
+
+static u32 pen_tab[16];
+
+/* the rows of the foreground have their own colours too */
+static const u32 *fg_colours(u16 row, u16 colour) {
+  static u32 t[16];
+  u8 *pens = tab_fg[row][colour];
+  u16 i;
+  if (!tab_fg_ok[row][colour]) {
+    tab_fg_ok[row][colour] = 1;
+    for (i = 1; i < 16; i++) pens[i] = nearest(pal0[0x200 + colour * 16 + i], pens_fg + row * 7, 7) + 1;
+  }
+  for (i = 1; i < 16; i++) t[i] = pen_tab[pens[i]];
   return t;
 }
 
@@ -186,12 +205,12 @@ static void flush_tiles(void) {
 static const u16 *tile(layer *l, u16 row, u16 code, u16 attr) {
   u16 key, h;
   code |= (attr & 3) << 8;
-  key = code | (l->bg ? row << 10 : 0);
-  h = (code ^ (l->bg ? row << 6 : 0)) & 1023;
+  key = code | row << 10;
+  h = (code ^ row << 6) & 1023;
   while (l->key[h] != key) {
     if (l->key[h] == 0xffff) {
       const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
-      const u32 *t = l->bg ? bg_colours(row, attr >> 4) : colours(K_FG, attr >> 4);
+      const u32 *t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
       u8 *d;
       u16 y;
       if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code & 1023; }
@@ -638,7 +657,6 @@ static void draw_bob(u16 which, u16 size, s16 x, s16 y) {
 #define SLOTS 128                /* entries of the sprite list the game uses */
 static u16 pairs;
 
-static u32 pen_tab[16];
 
 /* converted strips, 16 pixels wide: both sprites' lines after each other */
 static const u32 *hard_strip(u16 code, u16 size, u16 flip, u16 strip) {
@@ -1021,11 +1039,17 @@ static u16 *planes(u16 *c, u16 i, u32 p) {
 /* the first line whose bytes start after the ring's end */
 static u16 ring_line(u16 off) { return (u16)(RING - off + LINE - 1) / (u16)LINE; }
 
+static u16 *colour_moves(u16 *c, const u32 *m, u16 n) {
+  u32 *d = (u32 *)c;
+  if (text_hides) do *d++ = *m++ & 0xffff0000UL; while (--n);
+  else do *d++ = *m++; while (--n);
+  return (u16 *)d;
+}
+
 static void copper_list(void) {
-  u16 i, y, off[2], end[2], scroll[2], next, band, *c;
+  u16 i, y, off[2], end[2], scroll[2], next, band, fg_band, row, fg_row, *c;
   u32 at[2] = {0, 0};
   u16 sun_end = 0;
-  const u32 *moves;
   c = cop_colours[back];
   { const u16 *p = (const u16 *)PALETTE_RAM + 1; /* xB RG, and we need RGB */
     for (i = 15; i; i--) { u16 v = *p++; *c = (v << 4 & 0xff0) | (v >> 8 & 15); c += 2; } }
@@ -1045,24 +1069,23 @@ static void copper_list(void) {
     } else c = planes(c, i, at[i]);
   }
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
-  for (i = 0; i < 7; i++) MOVEL(0x182 + i * 2, text_hides ? 0 : pens_fg[i]);
-  band = 16 - (bg.y & 15);
-  moves = pen_moves[(bg.y & 255) >> 4];
+  band = 16 - (bg.y & 15); row = (bg.y & 255) >> 4;
+  fg_band = 16 - (fg.y & 15); fg_row = (fg.y & 255) >> 4;
   for (y = 0;;) {
-    if (!y || y == band) {
-      u32 *d = (u32 *)c;
-      if (y) { band += 16; if (moves == pen_moves[16]) moves = pen_moves[0]; }
-      if (text_hides) for (i = 0; i < 8; i++) *d++ = moves[i] & 0xffff0000UL;
-      else { *d++ = moves[0]; *d++ = moves[1]; *d++ = moves[2]; *d++ = moves[3]; *d++ = moves[4]; *d++ = moves[5]; *d++ = moves[6]; *d++ = moves[7]; }
-      moves += 8;
-      c = (u16 *)d;
-    }
     if (y == end[0] && y) c = planes(c, 0, at[0] + line_off[y] - RING);
     if (y && y < SUN_LINES && y == sun_end) { c = planes(c, 1, (u32)sun_buf[back] + off[1] + line_off[y] - SUN_RING); sun_end = SUN_LINES; }
     else if (sun_end && y == SUN_LINES) { c = planes(c, 1, at[1] + line_off[y] - (y >= end[1] ? RING : 0)); sun_end = 0; }
     else if (y == end[1] && y && !sun_end) c = planes(c, 1, at[1] + line_off[y] - RING);
+    if (!y || y == band) {
+      if (y) { band += 16; row = (row + 1) & 15; }
+      c = colour_moves(c, pen_moves[row], 8);
+    }
+    if (!y || y == fg_band) {
+      if (y) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
+      c = colour_moves(c, fg_moves[fg_row], 7);
+    }
     if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
-    next = band;
+    next = band < fg_band ? band : fg_band;
     if (end[0] > y && end[0] < next) next = end[0];
     if (sun_end) { if (sun_end < next) next = sun_end; }
     else if (end[1] > y && end[1] < next) next = end[1];
@@ -1091,7 +1114,7 @@ static u16 follow_palette(void) {
   for (k = 0; k < n; k++) {
     u16 a = changed[k];
     pal0[0x200 + (a >> 1)] = p[a + 1] << 4 | (p[a] & 15);
-    if (a < 0x200) { tab_ok[K_FG][a >> 5] = 0; r |= 1; }
+    if (a < 0x200) { for (i = 0; i < 16; i++) tab_fg_ok[i][a >> 5] = 0; r |= 1; }
     else { for (i = 0; i < 16; i++) tab_bg_ok[i][(a >> 5) - 16] = 0; r |= 2; }
   }
   return r;
@@ -1101,10 +1124,12 @@ static void change_set(s16 n) {
   u16 i, k;
   set = n;
   sunny = n == 28 || (n < 27 && (n & 3) == 3);
-  pens_fg = palettes + n * 135;
-  pens_bg = pens_fg + 7;
+  pens_bob = palettes + n * SET;
+  pens_fg = pens_bob + 7;
+  pens_bg = pens_fg + 16 * 7;
   for (k = 0; k < 3; k++) for (i = 0; i < 16; i++) tab_ok[k][i] = pair_ok[i] = 0;
-  for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
+  for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = tab_fg_ok[k][i] = 0;
+  for (k = 0; k < 16; k++) for (i = 0; i < 7; i++) fg_moves[k][i] = (u32)(0x182 + i * 2) << 16 | pens_fg[k * 7 + i];
   for (k = 0; k < 16; k++) for (i = 0; i < 8; i++) pen_moves[k][i] = (u32)(i ? 0x190 + i * 2 : 0x180) << 16 | pens_bg[k * 8 + i];
   flush_tiles();
   flush_bobs();
@@ -1195,7 +1220,11 @@ int main(void) {
   }
   m = (u8 *)fixed_copper((u16 *)m);
   pool_start = m; m += TILE_POOL;
-  for (i = 0; i < 16; i++) pair_tab[i] = (u32 *)(text_end + i * 1024);
+  for (i = 0; i < 16; i++) {            /* after the program while there is room */
+    u8 *t = text_end + i * 1024;
+    if (t + 1024 > (u8 *)BANKED) { t = m; m += 1024; }
+    pair_tab[i] = (u32 *)t;
+  }
   bob_start = m;
   INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;
   game_boot();

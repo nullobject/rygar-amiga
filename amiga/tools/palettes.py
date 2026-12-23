@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""The Amiga palettes: for each round 7 colours for the front playfield and 8 for each
-16-line row of the background's tilemap; and the 16 of the HUD.
+"""The Amiga palettes: for each 16-line row of a round's tilemaps 7 colours for the
+foreground and 8 for the background; and the 16 of the HUD.
+
+Bobs and text cross the rows and keep their pens, so all rows' palettes for the front are
+made together: a pen has much the same colour everywhere if bobs use it, and otherwise what
+the row's tiles need.
 
 usage: palettes.py romdir out.bin [preview.png]
 
 Needs out/samples (tools/samples.py). out.bin, big-endian 12-bit colours: 29 sets (27
-rounds, the title and other screens, the demo) of 7 + 16 x 8 words, then the 16 HUD colours.
-The first of each row's 8 is black: the display's border shows it. In the rounds with
+rounds, the title and other screens, the demo) of 7 + 16 x 7 + 16 x 8 words, then the 16 HUD
+colours. A set's first 7 are the pens' usual colours, for choosing a bob's pens. The first of
+each background row's 8 is black: the display's border shows it. In the rounds with
 the sun the last is the colour where the background is empty.
 """
 import os, pickle, sys
@@ -14,10 +19,11 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
 import rygar_emu
 
-W = np.array([3., 4., 2.])          # weight of R, G, B in a colour difference: main.c uses the same
+# lightness and two hues, as main.c's nearest() has them
+M = np.array([[2., 4, 1], [3, -3, 0], [-1, -2, 3]]).T
 
 
-def dist(a, b): return (((a[:, None] - b[None]) * W) ** 2).sum(2)
+def dist(a, b): return (((a[:, None] - b[None]) @ M) ** 2).sum(2)
 
 
 def fit(col, cnt, k, fixed=()):
@@ -35,6 +41,66 @@ def fit(col, cnt, k, fixed=()):
             m = a == j
             if m.any(): cen[j] = (col[m] * wt[m, None]).sum(0) / wt[m].sum()
     return np.round(cen).astype(int)
+
+
+WALLS = [4, 10]                     # rounds between large plain walls, where rows with
+                                    # colours of their own show as stripes
+
+
+def fit_front(rows, others, pull):
+    """7 colours for each row. rows: a histogram of 4096 colours for each; others, the same
+    for bobs and for text, with their weights; pull, how much rows keep to a pen's mean. Returns the pens' usual colours, the rows'"""
+    col, use = [], []                   # things that need a pen, and how much in each row
+    big = rows.sum()
+    for h, weight in [(rows, 1)] + others:
+        if not h.sum(): continue
+        h = h * (weight if h is rows else weight * big / h.sum()) if big else h
+        t = h.sum(0)
+        i = np.nonzero(t)[0]
+        c = np.stack([i >> 8, i >> 4 & 15, i & 15], 1).astype(float)
+        w = (h[:, i] / t[i] ** .5).T    # small but distinct colours should survive
+        if h.shape == rows.shape and len(col) == 0 and big:
+            k, r = np.nonzero(w)
+            z = np.zeros((len(k), 16))
+            z[np.arange(len(k)), r] = w[k, r]
+            col.append(c[k]); use.append(z)
+        else:                           # they can turn up in any row
+            col.append(c); use.append(w + t[i, None] ** .5 * .004)
+    ntiles = len(col[0]) if big else 0
+    col, use = np.vstack(col), np.vstack(use)
+    tot = use.sum(1)
+    cost = lambda cen: sum(dist(col, cen[r]) * use[:, r:r + 1] for r in range(16))
+    best, rng = None, np.random.default_rng(1)
+    for t in range(24):
+        cen, far = [], np.full(len(col), 1e9)
+        for _ in range(7):
+            p = far * tot
+            if not p.sum(): p = tot
+            k = p.argmax() if t == 0 else rng.choice(len(col), p=p / p.sum())
+            cen.append(col[k]); far = np.minimum(far, dist(col, col[k:k + 1])[:, 0])
+        cen = np.repeat(np.array(cen)[None], 16, 0)
+        last = 1e99
+        for _ in range(40):
+            d = cost(cen)
+            pen, c = d.argmin(1), d.min(1).sum()
+            if c > last * .9999: break
+            last = c
+            for j in range(7):
+                q = use * (pen == j)[:, None]
+                n, a = q.sum(0), q.T @ col
+                if n.sum():
+                    k = n.sum() * pull
+                    cen[:, j] = (a + k * a.sum(0) / n.sum()) / (n + k)[:, None]
+        cen = np.round(cen)
+        d = cost(cen)
+        if best is None or d.min(1).sum() < best[0]: best = d.min(1).sum(), cen, d.argmin(1)
+    _, cen, pen = best
+    usual = cen.mean(0)
+    for j in range(7):
+        m = pen == j
+        m[:ntiles] = False
+        if m.any(): usual[j] = (col[m] * tot[m, None]).sum(0) / tot[m].sum()
+    return np.round(usual).astype(int), cen.astype(int)
 
 
 def count(px):
@@ -70,21 +136,24 @@ def main():
     for r in range(29):
         S = pickle.load(open(os.path.join(rygar_emu.ROOT, 'out', 'samples', 'r%02d.pkl' % r), 'rb'))
         S = S[::max(1, len(S) // 30)]
-        fg, bob, txt, rows = [], [], [], [[] for _ in range(16)]
+        front, rows = np.zeros((3, 16, 4096)), [[] for _ in range(16)]
         for s in S:
             e.restore(s)
             pal, full, bg, f, b, t = layers(e, r in SUN)
             if not pal.any(): continue
             f[:top] = f[bot:] = b[:top] = b[bot:] = t[:top] = t[bot:] = False
-            fg.append(pal[full[f]]); bob.append(pal[full[b]]); txt.append(pal[full[t]])
+            code, frow = pal[full] @ [256, 16, 1], (yy + 16 + int(e.scroll[2])) >> 4 & 15
+            for h, m in zip(front, (f, b, t)):
+                for k in range(16):
+                    m1 = m[frow == k]
+                    h[k] += np.bincount(code[frow == k][m1], minlength=4096)
             row = (yy + 16 + int(e.scroll[5])) >> 4 & 15
             for k in range(16):
                 m = (row == k) & (yy >= top) & (yy < bot)
                 if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
             if r < 27: hud.append(np.vstack([pal[full[:top]].reshape(-1, 3), pal[full[bot:]].reshape(-1, 3)]))
-        cs = [count(np.concatenate(x)) for x in (fg, bob, txt) if sum(map(len, x))]
-        big = max(n.sum() for _, n in cs)
-        front = fit(np.vstack([c for c, _ in cs]), np.concatenate([n * max(1, big / n.sum()) for _, n in cs]), 7)
+        usual, front = fit_front(front[0], [(front[1], .5), (front[2], .15)], .4 if r in WALLS else .04)
+        if r in WALLS: rows = [sum(rows, [])] * 16
         if r in SUN:                    # pen 7 is the empty background's alone
             sky = pal[256]
             rows = [[np.concatenate(x)] if x else x for x in rows]
@@ -93,7 +162,7 @@ def main():
         if r in SUN: back = [np.vstack([x, sky]) if x is not None else None for x in back]
         for k in range(16):             # rows that never showed: like the nearest one
             if back[k] is None: back[k] = next(back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None)
-        out.append(np.vstack([front] + back))
+        out.append(np.vstack([usual, front.reshape(-1, 3)] + back))
         if len(sys.argv) > 3 and len(S) > 3:
             e.restore(S[len(S) * 2 // 3])
             pal, full, bg, f, b, t = layers(e, r in SUN)
@@ -104,9 +173,11 @@ def main():
             row = (yy + 16 + int(e.scroll[5])) >> 4 & 15
             for y in range(top, bot):
                 o[y] = near(pal[bg[y]], back[row[y]])
-                m = (f | b | t)[y]
-                if m.any(): o[y][m] = near(a[y][m], front)
-                m = (full[y] < 16) & (full[y] != e.indices(14)[y]) if False else np.zeros(256, bool)
+                c = front[(y + 16 + int(e.scroll[2])) >> 4 & 15]
+                m = f[y]
+                if m.any(): o[y][m] = near(a[y][m], c)
+                m = (b | t)[y]
+                if m.any(): o[y][m] = c[dist(a[y][m], usual).argmin(1)]
             pl = (full != e.indices(14)) & (full < 16)
             o[pl] = a[pl]
             prev.append(np.hstack([a, o]))
