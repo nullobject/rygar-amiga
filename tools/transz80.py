@@ -444,7 +444,7 @@ class Translator:
         if o == 'halt': self.o('jbsr yield'); return 'LL'
         if o == 'rst': return self.emit_rst(i.target)
         if i.flow == 'ijump':
-            self.o('move.w d3,d7', 'addq.w #1,d7', 'and.w #$fffe,d7', 'move.l (a4,d7.w),a0', 'jmp (a0)')
+            self.o('move.w d3,d7', 'addq.w #1,d7', 'and.w #$fffe,d7', 'move.w (a4,d7.w),d7', 'lea jump_table,a0', 'move.l (a0,d7.w),a0', 'jmp (a0)')
             return 'LL'
         if o == 'djnz':
             if i.target == i.addr:
@@ -621,14 +621,16 @@ class Translator:
                 w('; %05X %s' % (a, '; '.join(D.text(x) for x in u.ins)))
                 for l in self.final[a]: w(l if l.endswith(':') else '\t' + l)
                 prev, end = u.last.flow, u.last.addr + u.last.n
-            w('; jp (hl): where the 68000 code for a Z80 address is, for the image')
+            w('; jp (hl): the 68000 code for a Z80 address. game_start puts the place in this')
+            w('; table at the address (made even) in the image, where nothing reads the Z80 code.')
+            seen = set()
             w('jump_table:')
             for t in sorted({t for s, v in p.jumps.items() for t in v} | {x.addr + x.n for x in p.code.values() if x.op == 'call' and x.target in program.STORES_PC}):
                 n = (t + 1) & 0xfffe
+                assert n not in seen; seen.add(n)
                 w('\tdc.w %d' % (n - 65536 if n > 32767 else n))
                 w('\tdc.l L_%05X' % t)
-            w('\tdc.w 0')
-            w('\tdc.l 0')
+            w('\tdc.w 0,0,0')
 
 
 if __name__ == '__main__':

@@ -20,10 +20,12 @@ game_start:
 	move.l	a1,bank_base
 	move.l	d0,main_stack
 	lea	jump_table,a1
+	moveq	#2,d2
 .jumps:	move.w	(a1)+,d1
-	move.l	(a1)+,d2
+	tst.l	(a1)+
 	beq.s	.go
-	move.l	d2,(a0,d1.w)
+	move.w	d2,(a0,d1.w)
+	addq.w	#6,d2
 	bra.s	.jumps
 .go:	move.l	a0,a4
 	move.l	bank_base,a5

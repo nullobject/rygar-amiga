@@ -79,14 +79,15 @@ class Port:
         self.cpu.w_sp(0xfff00)
         n = 0
         while self.cpu.r_pc() != s['v_end']:
-            self.exec(1000); n += 1000
+            r = self.exec(200)
+            n += r.cycles if r else 0
             pc = self.cpu.r_pc()
             if n > limit or not CODE <= pc < CODE + len(self.code):
                 raise RuntimeError('68000 lost at %06X after %d cycles: %s' % (pc, n, self.where(pc)))
         self.cycles = n
         return bytes(M.r_block(SLIST, M.r32(s['snd_next']) - SLIST))
 
-    def exec(self, n): self.cpu.execute(n)
+    def exec(self, n): return self.cpu.execute(n)
 
     def where(self, pc):
         l = [(v, n) for n, v in self.sym.items() if v <= pc and n[0] in 'Lzgyvx']
@@ -119,13 +120,18 @@ def trace(e, p, f, state, mem, r):
     e.restore(state)
     p.mem.w_block(0, mem)
     path, back = [], {v: int(n[2:], 16) for n, v in p.sym.items() if n.startswith('L_')}
-    p.exec = lambda n: (p.cpu.execute(1), path.append(back[p.cpu.r_pc()]) if p.cpu.r_pc() in back else None)
+    run = p.exec
+    def one(n):
+        r = run(1)
+        if p.cpu.r_pc() in back: path.append(back[p.cpu.r_pc()])
+        return r
+    p.exec = one
     e.lockstep(irq=f > 0)
     try: p.run('v_tick' if f else 'v_start', r)
     except RuntimeError: pass
     n = e.var('pc_count').value
     import ctypes as C
-    pcs = list(np.ctypeslib.as_array((C.c_uint32 * (1 << 20)).in_dll(e.lib, 'pc_log'))[:n])
+    pcs = list(np.ctypeslib.as_array((C.c_uint32 * (1 << 22)).in_dll(e.lib, "pc_log"))[:n])
     units = set(back.values())
     pcs = [int(x) for x in pcs if x in units]
     loop = lambda l: [x for x in l if x not in (0xf6b, 0xf6d, 0x6268, 0x626b, 0x626c, 0x627f, 0x6282, 0x6283)]

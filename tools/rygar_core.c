@@ -79,6 +79,7 @@ void emu_init(const uint8_t *fixed, const uint8_t *banked, const uint8_t *chr,
 uint32_t emu_state_size(void) { return sizeof m; }
 void *emu_state(void) { return &m; }
 uint8_t *emu_ram(void) { return m.ram; }
+uint8_t *emu_rom(void) { return rom; }
 uint8_t *emu_in(void) { return m.in; }
 uint8_t *emu_scroll(void) { return m.scroll; }
 uint8_t *emu_gfx(int i) {
@@ -106,7 +107,7 @@ uint8_t wait_at[0x10000];
 static uint32_t cur_key;
 uint8_t r_log[65536];
 uint32_t r_count;
-uint32_t pc_log[1 << 20], pc_count;     /* the instructions of the step, keyed */
+uint32_t pc_log[1 << 22], pc_count;     /* the instructions of the step, keyed */
 
 static uint8_t rd(uint16_t a) {
   if (a < 0xc000) return rom[a];
@@ -150,7 +151,8 @@ uint32_t emu_lockstep(int irq, uint32_t max_ticks) {
           if (!prefixed) {
             if (ld_a_r) { r_log[r_count++ & 65535] = m.cpu.a; ld_a_r = false; }
             prev = cur_pc; cur_pc = a; cur_key = space(a); steps++;
-            pc_log[pc_count++ & 0xfffff] = cur_key;
+            pc_log[pc_count++ & 0x3fffff] = cur_key;
+            access_map[cur_key] |= A_OP;
             /* the second time round: the interrupt may have come in the middle of the first */
             if (!m.irq && wait_at[prev] == 1 && a < prev && a + 8 > prev && ++rounds == 2) { m.pins = pins; m.frame++; return steps; }
           } else if (ed && op == 0x5f) ld_a_r = true;
