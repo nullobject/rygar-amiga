@@ -6,8 +6,8 @@ SECTIONS {
   . = ALIGN(4);
   _text_end = .; /* pair_tab takes what is left, see main.c */
   ASSERT(. <= 0x20000, "program too large")
-  . = 0xe8000;
+  . = 0xed000;
   .bss : { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); _end = .; }
-  ASSERT(. <= 0xf8000, "too many variables")
+  ASSERT(. <= 0xfd000, "too many variables")
   /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

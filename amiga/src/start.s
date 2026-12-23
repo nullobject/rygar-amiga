@@ -6,7 +6,7 @@ GSTACK	equ	$ff000
 
 	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert
 	xdef	read_r,sound_out
-	xref	_main,game_start,game_tick,__bss_start,_end
+	xref	_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
 
 	section	code,code
 _start:
@@ -51,7 +51,8 @@ level3:	movem.l	d0-d1/a0-a1,-(sp)
 .hold:	cmp.b	$dff006,d1
 	bne.s	.hold
 	bclr	#6,$bfee01
-.nokey:	movem.l	(sp)+,d0-d1/a0-a1
+.nokey:	jsr	_audio_vblank
+	movem.l	(sp)+,d0-d1/a0-a1
 	rte
 
 _game_boot:
@@ -68,7 +69,14 @@ read_r:	move.b	$dff007,d0
 	move.b	d0,seed
 	and.b	#$7f,d0
 	rts
+; the game sends a sound command: d0
 sound_out:
+	movem.l	d0-d1/a0-a1,-(sp)
+	and.l	#$ff,d0
+	move.l	d0,-(sp)
+	jsr	_audio_command
+	addq.l	#4,sp
+	movem.l	(sp)+,d0-d1/a0-a1
 	rts
 
 ; u16 diff_words(const u8 *now, u8 *shadow, u16 *list)

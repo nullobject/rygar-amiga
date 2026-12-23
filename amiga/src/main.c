@@ -6,6 +6,7 @@
  * drawn into it, playfield 2 the background, both scrolled by the hardware. Rygar
  * and his shield are hardware sprites. Colours: see tools/palettes.py. */
 #include "hw.h"
+#include "audio.h"
 
 #define SELF_TEST 380 /* ticks until the arcade board's test patterns are over */
 #define LINES 184    /* of the playfield */
@@ -1349,6 +1350,7 @@ int main(void) {
   REGP(0x80) = (u32)copper[0];
   REG(0x88) = 0;
   REG(0x96) = 0x87e0;
+  audio_init();
   REG(0x9a) = 0xc020;
   back = 1;
   flip = vblanks;

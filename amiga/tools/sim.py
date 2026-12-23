@@ -32,12 +32,16 @@ class Sim:
                                               lambda a: r(a) << 16 | r(a + 2))
         self.mem.set_special_range_write_funcs(0xdf0000, 1, lambda a, v: None, lambda a, v: self.write(a & 0x1fe, v),
                                                lambda a, v: (self.write(a & 0x1fe, v >> 16), self.write((a & 0x1fe) + 2, v & 65535)))
-        cia = lambda a: 0x7f if a & 0xfff == 1 and self.fire else 0xff
+        cia = lambda a: 0x7f if a & 0xfff == 1 and self.fire else 0 if a & 0xffff == 0xed01 else 0xff
         self.mem.set_special_range_read_funcs(0xbf0000, 1, cia, cia, cia)
         self.mem.set_special_range_write_funcs(0xbf0000, 1, *[lambda a, v: None] * 3)
         for a, b in ((0x1000, open(BUILD + '/rygar.bin', 'rb').read()), (0x20000, R['banked']), (0x28000, R['fixed'][0x8000:]),
                      (0x30000, R['fixed'][:0x8000]), (0x38000, R['char']), (0x40000, R['fg']), (0x60000, R['bg']), (0x80000, R['spr'])):
             self.mem.w_block(a, bytes(b))
+        s, p = open(BUILD + '/sound_chip.bin', 'rb').read(), 0
+        while p < len(s):
+            a, n = int.from_bytes(s[p:p + 4], 'big'), int.from_bytes(s[p + 4:p + 8], 'big')
+            self.mem.w_block(a, s[p + 8:p + 8 + n]); p += 8 + n
         self.cpu.w_sr(0x2700); self.cpu.w_sp(0xfe000); self.cpu.w_pc(0x1000)
 
     def read(self, r):
@@ -135,7 +139,14 @@ class Sim:
             else:
                 for _ in range(FRAME // 200): c = self.cpu.execute(200).cycles; prof[self.cpu.r_pc()] += c
             self.cycles += FRAME
-            self.mem.w16(v, self.mem.r16(v) + 1 & 0xffff)
+            self.vblank()
+
+    def vblank(self):
+        """the level 3 interrupt, if the program has set its vector"""
+        c = self.cpu; sr = c.r_sr(); handler = self.mem.r32(0x6c)
+        if not self.reg[0x9a] & 0x20: return
+        sp = c.r_sp() - 6
+        self.mem.w16(sp, sr); self.mem.w32(sp + 2, c.r_pc()); c.w_sp(sp); c.w_pc(handler)
 
     def z80(self, a, n=1): return self.mem.r_block(0x30000 + ((a ^ 0x8000) - 0x8000), n)
 

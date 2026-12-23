@@ -16,6 +16,10 @@ put(0x1000, prog)
 put(0x20000, R['banked'])
 put(0x28000, R['fixed'][0x8000:])
 put(0x30000, R['fixed'][:0x8000])
+s, p = open(os.path.dirname(os.path.abspath(sys.argv[2])) + '/sound_chip.bin', 'rb').read(), 0
+while p < len(s):                               # waves and samples over the Z80 code, see sounds.py
+    a, n = int.from_bytes(s[p:p + 4], 'big'), int.from_bytes(s[p + 4:p + 8], 'big')
+    put(a, s[p + 8:p + 8 + n]); p += 8 + n
 put(0x38000, R['char'])
 put(0x40000, R['fg'])
 put(0x60000, R['bg'])

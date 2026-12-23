@@ -1,0 +1,363 @@
+/* The sound. Three layers:
+ *
+ * - The arcade's sound program, written again from cpu_4h.bin: 9 tracks of music and 9 of
+ *   effects play the original data. An effect takes over the FM channel of its number, and
+ *   the music gets it back at the end. It runs at the arcade's 122 ticks a second, two or
+ *   three at each vertical blank.
+ * - The FM channels: the note, instrument and envelope of each.
+ * - Paula: the four voices go to the channels that matter most. An instrument is up to four
+ *   looped waves, one for each stage of its timbre, and a table with its volume by frame.
+ *
+ * Everything runs in the vertical blank interrupt. Audio DMA stays on: new pointers are taken
+ * at the end of a wave, so there is never a click or a wait. */
+#ifdef HOST
+#include "host.h"
+#else
+#include "hw.h"
+#endif
+#include "audio.h"
+
+/* ---- FM channels ---- */
+static struct fm {
+  u8 on, fresh, cut, effect; /* fresh: started since the last frame; cut: silent at once when off */
+  u8 instrument, att, note;
+  s8 voice;
+  u8 loud;                   /* this frame, 0-79 */
+  u8 twice;                  /* louder by this: another channel has the same note */
+  u16 age, released;         /* released: attenuation since the note was let go, in 1/8 */
+} fm[9];
+
+static void key_on(u8 c, u8 note) {
+  struct fm *f = &fm[c];
+  f->on = f->fresh = 1; f->cut = 0; f->note = note; f->age = f->released = 0;
+}
+
+/* ---- the sound program ---- */
+#define ACTIVE 1
+#define ENDED 2
+#define MUTED 4   /* an effect has the channel */
+#define RELOAD 8  /* the instrument */
+#define LEGATO 16
+
+static struct track {
+  u8 flags, instrument, att, base, gate, loops;
+  s8 transpose;
+  u16 at, length, left, sounding, loop, ret;
+} tracks[18]; /* music, effects */
+
+static u8 queue[32];
+static volatile u8 queue_in;
+static u8 queue_out;
+static u8 mode; /* 4261 */
+static u8 changed = 1; /* a track has ENDED or RELOAD set */
+
+static void sample_start(u8 start);
+
+#define BYTE(a) song[(a) - SONG]
+#define WORD(a) (BYTE(a) | BYTE((a) + 1) << 8)
+
+static void all_end(u8 n) {
+  struct track *t = tracks;
+  queue_out = queue_in;
+  for (; n; n--, t++)
+    if (t->flags & ACTIVE) { t->flags = ACTIVE; t->at = 0x84c; t->left = 1; }
+}
+
+static void command(u8 c) {
+  static const u8 choice[8] = {2, 0x1c, 2, 0x1c, 0x1b, 0x1d, 0x1b, 0x1d}; /* throwing the shield */
+  u16 p;
+  if (!c) { all_end(15); return; }
+  if (c >= 0xf8) { mode |= 1 << (c & 7); return; }
+  if (c >= 0x40) return;
+  if (c == 2) c = choice[mode & 7];
+  else if (c >= 5 && c < 0x30) mode &= 0x7f;
+  changed = 1;
+  for (p = WORD(SONG_TABLE + 2 * c); BYTE(p) != 0xff; p += 3) {
+    u8 n = BYTE(p);
+    struct track *t;
+    if (n >= 16) { n -= 7; tracks[n - 9].flags = (tracks[n - 9].flags & ~RELOAD) | MUTED; }
+    t = &tracks[n];
+    t->flags = (t->flags & MUTED) | ACTIVE | RELOAD;
+    t->at = WORD(p + 1);
+    t->instrument = BYTE(t->at);
+    t->left = 1;
+    t->base = t->transpose = t->att = 0;
+    t->gate = 1;
+  }
+}
+
+/* reads a track up to its next note or rest */
+static void advance(struct track *t, u8 n) {
+  u8 c = n < 9 ? n : n - 9;
+  u16 p = t->at;
+  for (;;) {
+    u8 b = BYTE(++p);
+    if (b < 0x80) {
+      if (t->flags & MUTED) break;
+      if ((b & 15) == 12) { fm[c].on = 0; fm[c].cut = 1; t->sounding = 0; break; }
+      b = (u8)((b >> 4) * 12 + (b & 15) + t->transpose);
+      if (t->flags & LEGATO) {
+        if (t->sounding) fm[c].note = b; else fm[c].on = 0;
+        break;
+      }
+      key_on(c, b);
+      fm[c].effect = n >= 9;
+      t->sounding = t->gate & 0x80 ? 0x8001 - (t->gate & 0x7f) : t->gate;
+      break;
+    }
+    if (b < 0xeb) { t->length = WORD(0x618 + 2 * (u8)((b ^ 0x80) + t->base)); continue; }
+    switch (b) {
+      case 0xeb: all_end(18); break;
+      case 0xec: mode |= 0x80; break;
+      case 0xed: mode &= 0x7f; break;
+      case 0xee: mode |= 2; break;
+      case 0xef: mode &= ~2; break;
+      case 0xf0: t->instrument = BYTE(++p); t->flags |= RELOAD; changed = 1; break;
+      case 0xf1: t->att = BYTE(++p); if (!(t->flags & MUTED)) fm[c].att = t->att; break;
+      case 0xf2: t->base = BYTE(++p); break;
+      case 0xf3: t->transpose = BYTE(++p); break;
+      case 0xf4: t->gate = BYTE(++p); if (!t->gate) t->gate = 1; break;
+      case 0xf5: t->flags |= LEGATO; break;
+      case 0xf6: t->flags &= ~LEGATO; break;
+      case 0xf7: p = WORD(p + 1) - 1; break;
+      case 0xf8: t->loops = BYTE(++p); t->loop = p; break;
+      case 0xf9: if (--t->loops) p = t->loop; break;
+      case 0xfa: t->ret = p + 2; p = WORD(p + 1) - 1; break;
+      case 0xfb: p = t->ret; break;
+      case 0xfc: sample_start(BYTE(p + 2)); p += 3; break;
+      case 0xfd: t->transpose += (s8)BYTE(++p); break;
+      default:
+        t->flags = (t->flags & 7) | ENDED;
+        changed = 1;
+        if (n >= 9) {
+          u8 *m = &tracks[c].flags;
+          if (*m & ACTIVE) *m |= RELOAD;
+          *m &= ~MUTED;
+        }
+        return;
+    }
+    if (b == 0xeb) p = t->at; /* the end that all_end() gave this track too */
+  }
+  t->at = p;
+  t->left = t->length;
+}
+
+static void tick(void) {
+  struct track *t = tracks;
+  u8 n;
+  for (n = 0; n < 18; n++, t++) {
+    if (!(t->flags & ACTIVE)) continue;
+    if (t->sounding && !--t->sounding && !(t->flags & MUTED)) fm[n < 9 ? n : n - 9].on = 0;
+    if (!--t->left) advance(t, n);
+  }
+  if (queue_out != queue_in) {
+    u8 c = queue[queue_out];
+    queue_out = (queue_out + 1) & 31;
+    command(c);
+  }
+  if (!changed) return;
+  changed = 0;
+  for (t = tracks, n = 0; n < 18; n++, t++) {
+    struct fm *f = &fm[n < 9 ? n : n - 9];
+    if (!(t->flags & ACTIVE)) continue;
+    if (t->flags & ENDED) {
+      u8 muted = t->flags & MUTED;
+      t->flags = muted;
+      if (!muted) f->on = 0;
+    } else if ((t->flags & (MUTED | RELOAD)) == RELOAD) {
+      t->flags &= ~RELOAD;
+      f->instrument = t->instrument;
+      f->att = t->att;
+    }
+  }
+}
+
+/* n ticks. Most do nothing but count, so that is left until the next one that does more. */
+static void run(u8 n) {
+  static u16 wait, gone; /* ticks until then, ticks not yet taken off the tracks */
+  struct track *t;
+  while (n) {
+    u8 now = queue_out != queue_in || changed;
+    if (!now && wait > n) { wait -= n; gone += n; return; }
+    if (!now) { n -= wait - 1; gone += wait - 1; }
+    if (gone) {
+      for (t = tracks; t < tracks + 18; t++)
+        if (t->flags & ACTIVE) { t->left -= gone; if (t->sounding) t->sounding -= gone; }
+      gone = 0;
+    }
+    tick();
+    n--;
+    wait = 0x7fff;
+    for (t = tracks; t < tracks + 18; t++)
+      if (t->flags & ACTIVE) {
+        if (t->left < wait) wait = t->left;
+        if (t->sounding && t->sounding < wait) wait = t->sounding;
+      }
+    if (!wait) wait = 1;
+  }
+}
+
+/* ---- Paula ---- */
+static struct voice {
+  s8 channel;       /* FM channel, or -1 */
+  u8 stage, level;  /* the wave playing: instrument * 4 + stage, or FF */
+  u8 note, score;
+  u16 piece, pieces; /* of a sample: the next one, and how many are left */
+  u8 sample;        /* playing one: 1, or 2 when only silence is to come */
+} voices[4];
+static u16 seen;    /* interrupt requests to clear */
+
+#define AUD(v, r) REG(0xa0 + ((v) << 4) + (r))
+#define AUDP(v) REGP(0xa0 + ((v) << 4))
+
+static void quiet(u8 v) {
+  AUD(v, 8) = 0;
+  AUDP(v) = silence;
+  AUD(v, 4) = 1;
+  AUD(v, 6) = 400;
+  voices[v].channel = -1;
+  voices[v].stage = 0xff;
+  voices[v].score = 0;
+  voices[v].sample = 0;
+}
+
+static void next_piece(u8 v) {
+  struct voice *o = &voices[v];
+  if (o->pieces) {
+    AUDP(v) = pieces[o->piece].at;
+    AUD(v, 4) = pieces[o->piece].words;
+    o->piece++;
+    o->pieces--;
+  } else {
+    AUDP(v) = silence;
+    AUD(v, 4) = 1;
+    o->sample = 2;
+  }
+  seen |= 0x80 << v;
+}
+
+static void sample_start(u8 start) {
+  u8 v, best = 0, i;
+  for (v = 0; v < 4; v++) if (voices[v].sample) { quiet(v); best = v; break; }
+  if (start == 0xfe) return;
+  if (v == 4) for (v = 1; v < 4; v++) if (voices[v].score < voices[best].score) best = v;
+  i = start == 0 ? 0 : start == 6 ? 1 : 2;
+  if (voices[best].channel >= 0) fm[voices[best].channel].voice = -1;
+  voices[best].channel = -1;
+  voices[best].stage = 0xff;
+  voices[best].score = 255;
+  voices[best].sample = 1;
+  voices[best].piece = samples[i].first;
+  voices[best].pieces = samples[i].count;
+  AUD(best, 6) = SAMPLE_PERIOD;
+  AUD(best, 8) = 56; /* as loud as one operator, see HEADROOM in sounds.py */
+  next_piece(best);
+}
+
+/* how much a channel is heard now, 0-79 */
+static u8 loudness(struct fm *f) {
+  const struct instrument *i;
+  u16 a;
+  if (f->on) f->cut = 0;
+  else if (f->cut) return 0;
+  i = &instruments[f->instrument];
+  a = i->env[f->age < i->frames ? f->age : i->frames - 1] + f->att + (f->released >> 3);
+  if (a < SILENT) return SILENT - a;
+  if (!f->on) f->cut = 1; /* it won't come back */
+  return 0;
+}
+
+/* The period of a note for the waves of the first level. semitone[] is for octave 0 and 64
+ * samples to a cycle, times 16; scale is 4096 for an instrument like that. */
+static u16 period(const struct instrument *i, u8 note) {
+  u8 octave = 0;
+  while (note >= 12) { note -= 12; octave++; }
+  octave &= 7;
+  return (u16)((((u32)semitone[note] * i->scale >> octave) + 0x8000) >> 16);
+}
+
+static void show(u8 v, struct fm *f) {
+  struct voice *o = &voices[v];
+  const struct instrument *i = &instruments[f->instrument];
+  u8 stage = 0, level = 0;
+  while (stage + 1 < i->stages && f->age >= i->from[stage + 1]) stage++;
+  stage += f->instrument * 4;
+  if (o->stage != stage || o->note != f->note) {
+    u16 p = period(i, f->note);
+    while (p < 126 && level + 1 < i->levels) { p <<= 1; level++; }
+    if (p < 124) p = 124;
+    AUD(v, 6) = p;
+    o->note = f->note;
+    if (o->stage != stage || o->level != level) {
+      o->stage = stage;
+      o->level = level;
+      AUD(v, 4) = i->words >> level;
+      for (level += i->first, stage &= 3; stage; stage--) level += i->levels;
+      AUDP(v) = wave_at[level];
+    }
+  }
+  AUD(v, 8) = volume[f->loud + f->twice < SILENT ? SILENT - f->loud - f->twice : 0];
+}
+
+static void share(void) {
+  u8 v, c;
+  struct fm *f, *k;
+  for (f = fm; f < fm + 9; f++) { f->twice = 0; f->loud = loudness(f); }
+  for (v = 0; v < 4; v++) {
+    if (voices[v].channel < 0) continue;
+    f = &fm[voices[v].channel];
+    if (!f->loud) { f->voice = -1; quiet(v); } else voices[v].score = f->loud + (f->effect ? 60 : 0);
+  }
+  for (f = fm, c = 0; c < 9; c++, f++) {
+    u8 best = 0, score = f->loud;
+    if (!score || f->voice >= 0) continue;
+    for (k = fm; k < fm + 9; k++) /* the same note twice is only louder */
+      if (k->voice >= 0 && k->note == f->note && k->instrument == f->instrument && k->loud + 4 >= score) break;
+    if (k < fm + 9) { k->twice = 4; continue; }
+    if (f->effect) score += 60;
+    for (v = 1; v < 4; v++) if (voices[v].score < voices[best].score) best = v;
+    /* a note that already sounds elsewhere is not cut for one that is hardly louder */
+    if (voices[best].score && score <= voices[best].score + (f->fresh ? 0 : 8)) continue;
+    if (voices[best].channel >= 0) fm[voices[best].channel].voice = -1;
+    voices[best].channel = c;
+    voices[best].score = score;
+    f->voice = best;
+  }
+}
+
+void audio_init(void) {
+  u8 i;
+  for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; }
+  for (i = 0; i < 4; i++) quiet(i);
+  REG(0x9e) = 0xff; /* no modulation */
+  REG(0x96) = 0x820f;
+}
+
+void audio_command(u8 c) {
+  u8 n = (queue_in + 1) & 31;
+  if (n == queue_out) return;
+  queue[queue_in] = c;
+  queue_in = n;
+}
+
+void audio_vblank(void) {
+  static u16 part;
+  struct fm *f;
+  u8 v;
+  u16 requests = REG(0x1e);
+  seen = 0;
+  for (v = 0; v < 4; v++)
+    if (voices[v].sample && requests & 0x80 << v) { if (voices[v].sample == 2) quiet(v); else next_piece(v); }
+  part += 624; /* 122 ticks a second */
+  run(part >> 8);
+  part &= 255;
+  share();
+  for (v = 0; v < 4; v++) if (voices[v].channel >= 0) show(v, &fm[voices[v].channel]);
+  for (f = fm; f < fm + 9; f++) {
+    if (f->cut) continue;
+    f->fresh = 0;
+    if (f->age < 0xffff) f->age++;
+    if (!f->on && f->released < 0x1000) f->released += instruments[f->instrument].release;
+  }
+  if (seen) REG(0x9c) = seen;
+}
