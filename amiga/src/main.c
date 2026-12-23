@@ -359,11 +359,11 @@ static void copy_clean(const rect *r, u16 k, u8 *to) {
   }
 }
 
-/* What changed in a tilemap: 512 bytes of codes, and a while later as many of attributes, which hardly
- * ever change alone. Those are looked at if a code did, and now and then */
+/* What changed in a map: some bytes of codes, and a while later as many of attributes, which hardly
+ * ever change alone. Those are looked at if many codes did, and now and then */
 static u16 diff_map(const u8 *now, u8 *shadow, u16 *list, u16 bytes, u16 all) {
   u16 n = diff_words(now, shadow, list, bytes >> 2), m;
-  if (!n && !all) return 0;
+  if (n <= 6 && !all) return n;         /* the clock's digits and the like */
   list += n;
   m = diff_words(now + bytes, shadow + bytes, list, bytes >> 2);
   n += m;
