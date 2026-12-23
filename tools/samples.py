@@ -44,6 +44,11 @@ def sunset(e):
     return not e.ram[0x2e00:0x2e20].any() and (e.ram[0x1800:0x1c00] != 0).sum() > 50
 
 
+def screen(e):
+    """the title or the scores: text and no scenery"""
+    return e.ram[0x2800:].any() and not e.ram[0x1800:0x1a00].any() and (e.ram[0x10a0:0x1380] != 0).sum() > 20
+
+
 def main():
     first, step = (int(x) for x in (sys.argv[2:] + ['0', '1'])[:2]) if len(sys.argv) != 3 else (int(sys.argv[2]), 1)
     out = os.path.join(rygar_emu.ROOT, 'out', 'samples')
@@ -51,7 +56,7 @@ def main():
     q = Player(sys.argv[1])
     e, s = q.e, []
     if first == 0:
-        q.each = lambda: s.append(e.save()) if q.f > 380 and q.f % 31 == 0 and not e.peek(0xc029) & 1 and e.ram[0x2800:].any() else None
+        q.each = lambda: s.append(e.save()) if q.f > 380 and q.f % 31 == 0 and screen(e) else None
         for _ in range(9000): q.step()
         pickle.dump(s, open(out + '/r27.pkl', 'wb'))
         s = []

@@ -1228,6 +1228,13 @@ static u16 spare(void) {
   return !gone || (gone == 1 && (REG(0x04) & 1 ? 256 : 0) + (REG(0x06) >> 8) < 210);
 }
 
+static u16 no_scenery(void) {
+  const u32 *p = (const u32 *)FG_RAM;
+  u16 n;
+  for (n = 0; n < 128; n++) if (*p++) return 0;
+  return 1;
+}
+
 static void draw(void) {
   u16 seen;
   static s32 last_x;
@@ -1236,6 +1243,7 @@ static void draw(void) {
   u16 redraw = 0, recolour = !(++phase & 7) || !playing ? follow_palette() : 0;
   s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
   if (want > 27) want = 26;
+  if (noverlay >= 20 && no_scenery()) want = 27; /* the title and the scores after a game */
   if (!want && !pal0[0x30f]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
   if (want != set) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) flush_tiles();
