@@ -47,7 +47,7 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
     sh build.sh                                        # build/rygar.adf
 
 Needs m68k-linux-gnu gcc and binutils. It boots on an A500 with 1 MB of chip memory. Joystick
-in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts.
+in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts, 2 starts a game for two.
 
 ## Display
 
