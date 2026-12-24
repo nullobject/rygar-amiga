@@ -12,6 +12,7 @@ typedef long s32;
 /* The C code is for vbcc and for GCC with AmigaOS support, see the Makefile */
 #ifdef __VBCC__
 #define RARE
+#define SMALL
 #define NOINLINE
 #define INLINE inline
 /* 16-bit results of the 68000's own division: in C both sides would become 32 bits and go through a library */
@@ -38,6 +39,8 @@ __regsused("") void blitter_done(void) = "\ttst.w\t$dff002\n\tbtst\t#6,$dff002\n
 /* what runs now and then: one copy is enough */
 #define RARE __attribute__((noinline))
 #define NOINLINE __attribute__((noinline))
+/* and what speed does not matter for at all: compiled for size */
+#define SMALL __attribute__((noinline, optimize("Os")))
 #define INLINE inline __attribute__((always_inline))
 /* GCC does these well by itself */
 #define DIVU(a, b) ((u16)((u16)(a) / (u16)(b)))
