@@ -11,6 +11,7 @@ import machine68k as M
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools')]
 import rygar_emu
 HERE = os.path.dirname(os.path.abspath(__file__))
+CROSS = os.environ.get('CROSS', 'm68k-linux-gnu-')
 BUILD = os.path.join(HERE, '..', 'build')
 FRAME = 141867                                  # cycles in a 50 Hz frame
 
@@ -22,7 +23,7 @@ class Sim:
     def __init__(self, romdir):
         R = rygar_emu.load_roms(romdir)
         self.sym = {}
-        for l in subprocess.check_output(['m68k-linux-gnu-nm', '-n', BUILD + '/rygar.elf'], text=True).split('\n'):
+        for l in subprocess.check_output([CROSS + 'nm', '-n', BUILD + '/rygar.elf'], text=True).split('\n'):
             w = l.split()
             if len(w) == 3: self.sym[w[2]] = int(w[0], 16)
         self.m = M.Machine(M.CPUType.M68000, 2048)
@@ -206,7 +207,7 @@ def main():
 
 
 def C_NAMES(s):
-    return set(l.split()[2] for l in subprocess.check_output(['m68k-linux-gnu-nm', BUILD + '/main.o'], text=True).split('\n')
+    return set(l.split()[2] for l in subprocess.check_output([CROSS + 'nm', BUILD + '/main.o'], text=True).split('\n')
                if len(l.split()) == 3) | {'_diff_words'}
 
 

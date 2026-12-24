@@ -7,6 +7,7 @@ import os, subprocess, sys
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for p in ('.', '../../tools')]
 import gas, rygar_emu
 
+CROSS = os.environ.get('CROSS', 'm68k-linux-gnu-')
 R = rygar_emu.load_roms(sys.argv[1])
 prog = open(sys.argv[2], 'rb').read()
 assert len(prog) <= 0x20000 - 0x1000, 'program too large: %x' % len(prog)
@@ -27,9 +28,9 @@ put(0x80000, R['spr'])
 body = bytes(mem[0x1000:])
 d = os.path.dirname(os.path.abspath(sys.argv[4]))
 open(d + '/boot_gas.s', 'w').write('PROGSIZE equ %d\n' % len(body) + gas.convert([open(sys.argv[3]).read()]))
-for c in (['m68k-linux-gnu-as', '-m68000', '--mri', '-o', 'boot.o', 'boot_gas.s'],
-          ['m68k-linux-gnu-ld', '-Ttext=0', '-e', '0', '-o', 'boot.elf', 'boot.o'],
-          ['m68k-linux-gnu-objcopy', '-O', 'binary', '-j', '.text', 'boot.elf', 'boot.bin']): subprocess.check_call(c, cwd=d)
+for c in ([CROSS + 'as', '-m68000', '--mri', '-o', 'boot.o', 'boot_gas.s'],
+          [CROSS + 'ld', '-Ttext=0', '-e', '0', '-o', 'boot.elf', 'boot.o'],
+          [CROSS + 'objcopy', '-O', 'binary', '-j', '.text', 'boot.elf', 'boot.bin']): subprocess.check_call(c, cwd=d)
 b = bytearray(open(d + '/boot.bin', 'rb').read().ljust(1024, b'\0'))
 s = 0
 for i in range(0, 1024, 4):

@@ -1,12 +1,15 @@
-# Rygar for the Amiga (OCS): GNU m68k-linux-gnu tools, fs-uae.
+# Rygar for the Amiga (OCS): GNU tools for the 68000, fs-uae.
 # Run `make help` for targets.
 #
 # Common overrides:
 #   DEFS=...   extra C defines: -DSHOW_RATE (or =2), -DTEST_ROUND=n -DTEST_FG=n -DTEST_BG=n
 #   OPT_main=... extra flags for main.c alone, such as -fno-inline-functions: a test disk hardly fits otherwise
+#   CROSS=...  the prefix of the GNU tools
 #   FSUAE_ARGS / KICK13
 
-CROSS = m68k-linux-gnu-
+# m68k-linux-gnu (Debian) or m68k-elf (Arch's AUR). The Python tools read it too.
+CROSS ?= $(if $(shell command -v m68k-linux-gnu-gcc),m68k-linux-gnu-,m68k-elf-)
+export CROSS
 PY ?= python3 -I
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 
@@ -32,10 +35,10 @@ all: $(ADF)
 $(ROMS):
 	@echo "$@ is missing: put the ROM files of the MAME set rygar in roms/" >&2; exit 1
 
-# Rebuild when DEFS or OPT_main changes (make only sees timestamps otherwise).
+# Rebuild when DEFS, OPT_main or CROSS changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
 	@mkdir -p build
-	@echo '$(OPT_main) $(DEFS)' | cmp -s - $@ || echo '$(OPT_main) $(DEFS)' > $@
+	@echo '$(CROSS) $(OPT_main) $(DEFS)' | cmp -s - $@ || echo '$(CROSS) $(OPT_main) $(DEFS)' > $@
 FORCE:
 
 # ---- Made from the ROMs ----

@@ -14,6 +14,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rygar_emu
 
+CROSS = os.environ.get('CROSS', 'm68k-linux-gnu-')
 ROOT = rygar_emu.ROOT
 IMAGE, BANKED, CODE, RLIST, SLIST = 0x18000, 0x28000, 0x100000, 0xa0000, 0xb0000
 STACK = 0xcf00          # C000-CFFF: from here up the Z80's stack
@@ -25,7 +26,7 @@ def link():
     srcs = [os.path.join(b, f) for f in ('../amiga/src/verify_rt.s', '../amiga/src/rt.s', 'game68k.s')]
     if not os.path.exists(b + '/verify.bin') or os.path.getmtime(b + '/verify.bin') < max(map(os.path.getmtime, srcs)): assemble(srcs, run)
     sym = {}
-    for l in subprocess.check_output(['m68k-linux-gnu-nm', 'verify.elf'], cwd=b, text=True).splitlines():
+    for l in subprocess.check_output([CROSS + 'nm', 'verify.elf'], cwd=b, text=True).splitlines():
         if len(l.split()) < 3: continue
         v, _, n = l.split()
         sym[n] = int(v, 16)
@@ -51,9 +52,9 @@ def assemble(srcs, run):
         if m: scope += 1
         res.append(re.sub(r'(?<![\w$)])\.(\w+)(?=[:,\s]|$)', lambda m: m.group(0) if l.startswith('\t.') else 'z%d_%s' % (scope, m.group(1)), l) if 'section' not in l else l)
     open(os.path.join(ROOT, 'build', 'verify.s'), 'w').write('\n'.join(res) + '\n')
-    run('m68k-linux-gnu-as', '-m68000', '--mri', '-o', 'verify.o', 'verify.s')
-    run('m68k-linux-gnu-ld', '-Ttext=0x%x' % CODE, '-Tdata=0x80000', '-e', '0', '-o', 'verify.elf', 'verify.o')
-    run('m68k-linux-gnu-objcopy', '-O', 'binary', '-j', '.text', 'verify.elf', 'verify.bin')
+    run(CROSS + 'as', '-m68000', '--mri', '-o', 'verify.o', 'verify.s')
+    run(CROSS + 'ld', '-Ttext=0x%x' % CODE, '-Tdata=0x80000', '-e', '0', '-o', 'verify.elf', 'verify.o')
+    run(CROSS + 'objcopy', '-O', 'binary', '-j', '.text', 'verify.elf', 'verify.bin')
 
 
 class Port:
