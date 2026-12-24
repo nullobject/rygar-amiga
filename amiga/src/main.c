@@ -53,10 +53,12 @@ static u8 text_hides;            /* text covers everything */
 static u8 curtain;               /* lines from the top that black text covers */
 static u8 foot;                  /* and from here to the bottom, LINES if none */
 /* A game and its story begin with the scenery fading in. The colours it ends with are known, so it
- * is drawn in them at once: HIDDEN, while only text shows, into the clean bitmap alone, and HELD
- * until the arcade's colours have got there too */
+ * is drawn in them at once: HIDDEN, while only text shows, into the clean bitmap alone. HELD, the
+ * copper dims it as far as the arcade does: fade_level sixteenths of its light. The story stays
+ * so, as it fades out too */
 enum { SHOWN, HELD, HIDDEN };
-static u8 fade_in;
+static u8 fade_in, fade_level = 16, fade_story;
+static s16 again, again_end;     /* columns of the background to be drawn again, a few at a time */
 static u8 whole[2];              /* a screen bitmap has to be made from the clean one, all of it */
 #define SET (7 + 16 * 7 + 16 * 8)
 static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
@@ -1302,9 +1304,15 @@ static u16 *planes(u16 *c, u16 i, u32 p) {
 /* the first line whose bytes start after the ring's end */
 static u16 ring_line(u16 off) { return (u16)(RING - off + LINE - 1) / (u16)LINE; }
 
-static u16 *colour_moves(u16 *c, const u32 *m, u16 n, u16 dark) {
+static u16 *colour_moves(u16 *c, const u32 *m, u16 n, u16 level) {
   u32 *d = (u32 *)c;
-  if (dark) do *d++ = *m++ & 0xffff0000UL; while (--n);
+  if (!level) do *d++ = *m++ & 0xffff0000UL; while (--n);
+  else if (level < 16) do {
+    u32 v = *m++;
+    u16 r = v & 0xf00, g = v & 0xf0, b = v & 15;
+    r = (u16)(r * level) >> 4 & 0xf00; g = (u16)(g * level) >> 4 & 0xf0; b = (u16)(b * level) >> 4;
+    *d++ = (v & 0xffff0000UL) | r | g | b;
+  } while (--n);
   else do *d++ = *m++; while (--n);
   return (u16 *)d;
 }
@@ -1314,7 +1322,7 @@ typedef struct { u16 *c, y, kind; } place;
 enum { FG_WRAP, BG_WRAP, SUN_WRAP, SUN_END };
 static place places[2][4];
 static u16 nplaces[2];
-typedef struct { u16 fg_y, bg_y, end[2], sun_end, hides, foot, dark; s16 set; } shape;
+typedef struct { u16 fg_y, bg_y, end[2], sun_end, hides, foot, level; s16 set; } shape;
 static shape shapes[2];
 
 static void copper_list(void) {
@@ -1342,8 +1350,8 @@ static void copper_list(void) {
     } else c = planes(c, i, at[i]);
   }
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
-  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = curtain; now.foot = foot; now.dark = fade_in == HIDDEN; now.set = set;
-  if (now.set != old->set || now.fg_y != old->fg_y || now.bg_y != old->bg_y || now.hides != old->hides || now.foot != old->foot || now.dark != old->dark
+  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = curtain; now.foot = foot; now.level = fade_in == HIDDEN ? 0 : fade_level; now.set = set;
+  if (now.set != old->set || now.fg_y != old->fg_y || now.bg_y != old->bg_y || now.hides != old->hides || now.foot != old->foot || now.level != old->level
       || now.end[0] != old->end[0] || now.end[1] != old->end[1] || now.sun_end != old->sun_end) {
     u16 sun_end = now.sun_end;
     *old = now;
@@ -1356,11 +1364,17 @@ static void copper_list(void) {
       else if (y && y == now.end[1] && !sun_end) { p->c = c; p->y = y; p++->kind = BG_WRAP; c += 12; }
       if (!y || y == band || y == now.hides || y == now.foot) {
         if (y == band) { band += 16; row = (row + 1) & 15; }
-        c = colour_moves(c, pen_moves[row], 8, now.dark || y < now.hides || y >= now.foot);
+        c = colour_moves(c, pen_moves[row], 8, y < now.hides || y >= now.foot ? 0 : now.level);
+        /* the sky has a way of its own when the story ends */
+        if (now.level < 16 && fade_story && fade_in && y >= now.hides && y < now.foot && (u16)pen_moves[row][0] == pal0[0x100])
+          c[-15] = PALETTE_RAM[0x201] << 4 | (PALETTE_RAM[0x200] & 15);
       }
       if (!y || y == fg_band || y == now.hides || y == now.foot) {
         if (y == fg_band) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
-        c = colour_moves(c, fg_moves[fg_row], 7, y < now.hides || y >= now.foot);
+        u16 r = 5 + (y >> 3), level = now.level;
+        /* the text over it is in the same colours, and doesn't fade */
+        if (level < 16 && (!level || strip_cells[r] || (r < 27 && strip_cells[r + 1]))) level = 16;
+        c = colour_moves(c, fg_moves[fg_row], 7, y < now.hides || y >= now.foot ? 0 : level);
       }
       if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
       next = band < fg_band ? band : fg_band;
@@ -1390,7 +1404,7 @@ static void copper_list(void) {
 
 /* the palettes that fade in: of a round, and of the story */
 static const u16 fade_rows[2][4] = {{0x300, 0x210, 0x2e0, 0}, {0x370, 0x3d0, 0, 0}};
-static u8 fade_story, bg_changed;
+static u8 bg_changed;
 static u16 fade_wait;            /* pictures to wait for the black it starts with */
 
 static RARE u16 fades(u16 i) {
@@ -1417,6 +1431,7 @@ static RARE void follow_fade(s16 want) {
   if (fade_in && ((!game && want != 29) || fade_story == game)) { /* that one is over, or was skipped */
     if (fade_in == HIDDEN) whole[0] = whole[1] = 1;
     fade_in = SHOWN;
+    fade_level = 16;
     for (i = 0; i < 256; i++) pal_shadow[i] = ~pal_shadow[i]; /* all colours are to be looked at again */
   }
   i = game && !was_game;                /* a game begins: the black is to come */
@@ -1446,8 +1461,14 @@ static RARE void follow_fade(s16 want) {
   now = brightness(PALETTE_RAM);
   if (fade_wait) { if (now) { fade_wait--; return; } fade_wait = 0; }
   i = brightness(table);
-  if (fade_in == HIDDEN && now >= i >> 1) { fade_in = HELD; whole[0] = whole[1] = 1; }
-  if (fade_in == HELD && now >= i) fade_in = SHOWN;
+  c = fade_in;
+  fade_level = now >= i ? 16 : (u16)(now << 4) / i;
+  if (c == HIDDEN && now && (again > again_end || now >= i)) {
+    fade_in = HELD;
+    whole[0] = whole[1] = 1;
+    if (fade_level > 8) fade_level = 8; /* a round's takes four frames: one picture of it */
+  }
+  if (c == HELD && game && now >= i) fade_in = SHOWN;
 }
 
 /* The game loads some colours when a round starts. Returns
@@ -1536,7 +1557,6 @@ static u16 new_scenery(void) {
 }
 
 /* Draws the background again in new colours, two columns a picture */
-static s16 again, again_end;
 static void recolour_some(void) {
   u16 n;
   if (again < bg.lo) again = bg.lo;
