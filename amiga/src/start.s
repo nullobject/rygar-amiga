@@ -4,9 +4,9 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites
 	xdef	read_r,sound_out
-	xref	_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
+	xref	_slow_sprite,_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
 
 	section	code,code
 _start:
@@ -142,6 +142,159 @@ _diff_words:
 .go:	dbra	d1,.next
 .end:	movem.l	(sp)+,d2-d3/a2-a3
 	rts
+
+; void blit_sprites(const struct quick *q, const u8 **list, u32 n): see struct quick in main.c
+_blit_sprites:
+	movem.l	d2-d7/a2-a6,-(sp)
+	movem.l	48(sp),d5-d7
+	move.l	d5,a5
+	move.l	d6,a4
+	lea	$dff000,a6
+	bra	.in
+.sprite:
+	move.l	(a4)+,a2
+	move.l	(a2),d1
+	cmp.b	#$c0,d1				; the sun is behind the background
+	bcc	.in
+	cmp.l	20(a5),a2			; one of Rygar's?
+	bcs.s	.soft
+	cmp.l	24(a5),a2
+	bls	.slow
+.soft:	move.w	a2,d0				; its number
+	and.w	#$3f8,d0
+	lsr.w	#1,d0
+	move.l	(a5),a0
+	cmp.l	(a0,d0.w),d1
+	bne	.slow
+	lsr.w	#1,d0
+	add.w	d0,a0
+	move.w	512(a0),d0
+	move.l	8(a5),a0
+	move.l	(a0,d0.w),d6			; its box: line, lines, word, words
+	move.l	4(a5),a0
+	move.l	(a0,d0.w),a1
+	moveq	#0,d2
+	move.b	d6,d2
+	lsr.w	#8,d6
+	lsl.w	#4,d6
+	moveq	#0,d4
+	move.b	5(a2),d4
+	btst	#4,d1
+	beq.s	.right
+	sub.w	#256,d4
+.right:	add.w	d6,d4
+	bpl.s	.in_left
+	move.w	d2,d0				; not to be seen at all?
+	lsl.w	#4,d0
+	add.w	d4,d0
+	ble	.in
+	bra	.slow
+.in_left:
+	add.w	30(a5),d4			; d4 x in the words fetched
+	swap	d6
+	moveq	#0,d3
+	move.b	d6,d3
+	beq	.in				; empty
+	lsr.w	#8,d6
+	moveq	#0,d5
+	move.b	4(a2),d5
+	btst	#5,d1
+	beq.s	.below
+	sub.w	#256,d5
+.below:	add.w	d6,d5				; d5 y
+	cmp.w	28(a5),d5
+	blt	.slow
+	move.w	d5,d6
+	add.w	d3,d6
+	cmp.w	60(a5),d6
+	bgt	.slow
+	move.w	d4,d6
+	lsr.w	#4,d6
+	move.w	d6,d0
+	add.w	d2,d0
+	cmp.w	#17,d0
+	bhi	.slow
+	add.w	32(a5),d5
+	and.w	#255,d5
+	add.w	d5,d5
+	move.l	12(a5),a0
+	move.w	(a0,d5.w),d5
+	add.w	34(a5),d5
+	add.w	d6,d6
+	add.w	d6,d5
+	cmp.w	#30720,d5			; RING
+	bcs.s	.once
+	sub.w	#30720,d5
+.once:	move.l	12(a5),a0			; over its end?
+	move.w	d3,d0
+	add.w	d0,d0
+	move.w	(a0,d0.w),d0
+	add.w	d5,d0
+	cmp.w	#30720,d0
+	bhi	.slow
+	move.l	56(a5),a0
+	move.w	(a0),d0
+	cmp.w	#320,d0
+	bcc	.slow
+	addq.w	#1,(a0)
+	moveq	#-1,d6				; the masks
+	and.w	#15,d4
+	beq.s	.even
+	addq.w	#1,d2
+	clr.w	d6
+	ror.w	#4,d4
+.even:	add.w	d0,d0				; the rectangle to clean later
+	move.w	d0,a3
+	add.w	d0,d0
+	add.w	a3,d0
+	move.l	52(a5),a0
+	add.w	d0,a0
+	move.w	d3,d0
+	add.w	d3,d3
+	add.w	d0,d3
+	move.w	d5,(a0)+
+	move.w	d2,(a0)+
+	move.w	d3,(a0)
+	move.l	16(a5),a3
+	add.w	d5,a3
+	lsr.w	#7,d1				; size * 2
+	and.w	#6,d1
+	lea	36(a5),a0
+	add.w	d1,a0
+	move.w	d2,d5
+	add.w	d5,d5
+	moveq	#40,d0
+	sub.w	d5,d0
+	move.w	8(a0),d1
+	sub.w	d5,d1
+	move.w	(a0),d5
+	lea	(a1,d5.w),a0
+	lsl.w	#6,d3
+	or.w	d2,d3
+	move.w	d4,d5
+	or.w	#$0fca,d5
+	tst.w	2(a6)
+.wait:	btst	#6,2(a6)
+	bne.s	.wait
+	move.w	d5,$40(a6)
+	move.w	d4,$42(a6)
+	move.l	d6,$44(a6)
+	move.w	d0,$60(a6)
+	move.w	d1,$62(a6)
+	move.w	d1,$64(a6)
+	move.w	d0,$66(a6)
+	move.l	a3,$48(a6)
+	move.l	a1,$4c(a6)
+	move.l	a0,$50(a6)
+	move.l	a3,$54(a6)
+	move.w	d3,$58(a6)
+.in:	dbra	d7,.sprite
+	movem.l	(sp)+,d2-d7/a2-a6
+	rts
+.slow:	move.l	a2,-(sp)
+	jsr	_slow_sprite
+	addq.l	#4,sp
+	bra.s	.in
 
 ; u16 sprite_list(const u8 *end, u32 n, const u8 **list)
 _sprite_list:

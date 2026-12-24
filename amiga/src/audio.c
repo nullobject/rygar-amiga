@@ -209,6 +209,8 @@ static struct voice {
   s8 channel;       /* FM channel, or -1 */
   u8 stage, level;  /* the wave playing: instrument * 4 + stage, or FF */
   u8 note, score;
+  u8 instrument;    /* of that wave, which is right while the note's age is in from-until */
+  u16 from, until;
   u16 piece, pieces; /* of a sample: the next one, and how many are left */
   u8 sample;        /* playing one: 1, or 2 when only silence is to come */
 } voices[4];
@@ -287,7 +289,11 @@ static void show(u8 v, struct fm *f) {
   struct voice *o = &voices[v];
   const struct instrument *i = &instruments[f->instrument];
   u8 stage = 0, level = 0;
+  if (o->stage != 0xff && o->instrument == f->instrument && o->note == f->note && f->age >= o->from && f->age < o->until) goto same;
   while (stage + 1 < i->stages && f->age >= i->from[stage + 1]) stage++;
+  o->instrument = f->instrument;
+  o->from = stage ? i->from[stage] : 0;
+  o->until = stage + 1 < i->stages ? i->from[stage + 1] : 0xffff;
   stage += f->instrument * 4;
   if (o->stage != stage || o->note != f->note) {
     u16 p = period(i, f->note);
@@ -303,13 +309,14 @@ static void show(u8 v, struct fm *f) {
       AUDP(v) = wave_at[level];
     }
   }
+same:
   AUD(v, 8) = volume[f->loud + f->twice < SILENT ? SILENT - f->loud - f->twice : 0];
 }
 
 static void share(void) {
   u8 v, c;
   struct fm *f, *k;
-  for (f = fm; f < fm + 9; f++) { f->twice = 0; f->loud = loudness(f); }
+  for (f = fm; f < fm + 9; f++) { f->twice = 0; f->loud = f->cut && !f->on ? 0 : loudness(f); }
   for (v = 0; v < 4; v++) {
     if (voices[v].channel < 0) continue;
     f = &fm[voices[v].channel];
@@ -318,12 +325,9 @@ static void share(void) {
   for (f = fm, c = 0; c < 9; c++, f++) {
     u8 best = 0, score = f->loud;
     if (!score || f->voice >= 0) continue;
-    for (v = 0; v < 4; v++) { /* the same note twice is only louder */
-      if (voices[v].channel < 0) continue;
-      k = &fm[voices[v].channel];
-      if (k->note == f->note && k->instrument == f->instrument && k->loud + 4 >= score) break;
-    }
-    if (v < 4) { k->twice = 4; continue; }
+    for (k = fm; k < fm + 9; k++) /* the same note twice is only louder */
+      if (k->note == f->note && k->voice >= 0 && k->instrument == f->instrument && k->loud + 4 >= score) break;
+    if (k < fm + 9) { k->twice = 4; continue; }
     if (f->effect) score += 60;
     for (v = 1; v < 4; v++) if (voices[v].score < voices[best].score) best = v;
     /* a note that already sounds elsewhere is not cut for one that is hardly louder */
@@ -374,8 +378,9 @@ void audio_vblank(void) {
       f->fresh = 0;
       if (f->age < 0x7fff) f->age += passed;
       if (!f->on && f->released < 0x1000) {
-        u8 r = instruments[f->instrument].release;
-        f->released += passed > 1 ? 2 * r : r;
+        u16 r = instruments[f->instrument].release;
+        if (passed > 1) r += r;
+        f->released += r;
       }
     }
     passed = 0;
