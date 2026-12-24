@@ -8,7 +8,7 @@ the row's tiles need.
 
 usage: palettes.py romdir out.bin [preview.png]
 
-Needs out/samples (tools/samples.py, with temples too). out.bin, big-endian 12-bit colours: 30 sets (27
+Needs out/samples (tools/samples.py). out.bin, big-endian 12-bit colours: 30 sets (27
 rounds, the title and other screens, the demo) of 7 + 16 x 7 + 16 x 8 words, then the 16 HUD
 colours. A set's first 7 are the pens' usual colours, for choosing a bob's pens. The first of
 each background row's 8 is black: the display's border shows it. In the rounds with
@@ -128,52 +128,80 @@ def layers(e, sun=False):
     return pal, full, bg, (tiles != tiles_bg) & ~spr, spr & ~player, (nosprite != tiles) & ~spr
 
 
-OWN = [4, 22]                       # rounds whose colours suit the temples better without them
-
-
 def samples(r):
-    """a round's states: the temples at its two ends, then its scenery"""
+    """a round's states: its scenery's, and those of the temples at its two ends"""
     load = lambda n: pickle.load(open(os.path.join(rygar_emu.ROOT, 'out', 'samples', n), 'rb'))
     S = load('r%02d.pkl' % r)
     S = S[::max(1, len(S) // 30)]
-    if r in OWN: return S
     ends = (load('t%02d.pkl' % (r - 1))[1][::3] if 0 < r < 27 else []) + (load('t%02d.pkl' % r)[0][1::2] if r < 26 else [])
-    return ends + S
+    return S, ends
+
+
+TOP, BOT = 24, 208                  # the lines between the HUD's
+
+
+def colours(e, r, S, hud):
+    """a set for the states S; the HUD's colours go to hud"""
+    front, rows, yy = np.zeros((3, 16, 4096)), [[] for _ in range(16)], np.arange(224)
+    for s in S:
+        e.restore(s)
+        pal, full, bg, f, b, t = layers(e, r in SUN)
+        if not pal.any(): continue
+        f[:TOP] = f[BOT:] = b[:TOP] = b[BOT:] = t[:TOP] = t[BOT:] = False
+        code, frow = pal[full] @ [256, 16, 1], (yy + 16 + int(e.scroll[2])) >> 4 & 15
+        for h, m in zip(front, (f, b, t)):
+            for k in range(16):
+                m1 = m[frow == k]
+                h[k] += np.bincount(code[frow == k][m1], minlength=4096)
+        row = (yy + 16 + int(e.scroll[5])) >> 4 & 15
+        for k in range(16):
+            m = (row == k) & (yy >= TOP) & (yy < BOT)
+            if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
+        if r < 27: hud.append(np.vstack([pal[full[:TOP]].reshape(-1, 3), pal[full[BOT:]].reshape(-1, 3)]))
+    usual, front = fit_front(front[0], [(front[1], .5), (front[2], .15)], .4 if r in WALLS else .15 if r == 28 else .04)
+    if r in WALLS: rows = [sum(rows, [])] * 16
+    if r in SUN:                        # pen 7 is the empty background's alone
+        sky = pal[256]
+        rows = [[np.concatenate(x)] if x else x for x in rows]
+        rows = [[x[0][(x[0] != sky).any(1)]] if x else x for x in rows]
+    back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
+    if r in SUN: back = [np.vstack([x, sky]) if x is not None else None for x in back]
+    for k in range(16):                 # rows that never showed: like the nearest one
+        if back[k] is None: back[k] = next(back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None)
+    return usual, front, back
+
+
+def error(e, r, S, front, back):
+    """how far the states' scenery is from the arcade's in these colours"""
+    total = n = 0
+    for s in S:
+        e.restore(s)
+        pal, full, bg, f, b, t = layers(e, r in SUN)
+        if not pal.any(): continue
+        n += 1
+        for y in range(TOP, BOT):
+            m, rest = f[y], ~(f | b | t)[y]
+            for px, c in ((full[y][m], front[(y + 16 + int(e.scroll[2])) >> 4 & 15]), (bg[y][rest], back[(y + 16 + int(e.scroll[5])) >> 4 & 15])):
+                if len(px): total += dist(pal[px], c).min(1).sum()
+    return total / max(n, 1)
 
 
 def main():
     e = rygar_emu.Rygar(sys.argv[1])
     out, hud, prev = [], [], []
-    top, bot = 24, 208
+    top, bot = TOP, BOT
     yy = np.arange(224)
     for r in range(30):
-        S = samples(r)
-        front, rows = np.zeros((3, 16, 4096)), [[] for _ in range(16)]
-        for s in S:
-            e.restore(s)
-            pal, full, bg, f, b, t = layers(e, r in SUN)
-            if not pal.any(): continue
-            f[:top] = f[bot:] = b[:top] = b[bot:] = t[:top] = t[bot:] = False
-            code, frow = pal[full] @ [256, 16, 1], (yy + 16 + int(e.scroll[2])) >> 4 & 15
-            for h, m in zip(front, (f, b, t)):
-                for k in range(16):
-                    m1 = m[frow == k]
-                    h[k] += np.bincount(code[frow == k][m1], minlength=4096)
-            row = (yy + 16 + int(e.scroll[5])) >> 4 & 15
-            for k in range(16):
-                m = (row == k) & (yy >= top) & (yy < bot)
-                if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
-            if r < 27: hud.append(np.vstack([pal[full[:top]].reshape(-1, 3), pal[full[bot:]].reshape(-1, 3)]))
-        usual, front = fit_front(front[0], [(front[1], .5), (front[2], .15)], .4 if r in WALLS else .15 if r == 28 else .04)
-        if r in WALLS: rows = [sum(rows, [])] * 16
-        if r in SUN:                    # pen 7 is the empty background's alone
-            sky = pal[256]
-            rows = [[np.concatenate(x)] if x else x for x in rows]
-            rows = [[x[0][(x[0] != sky).any(1)]] if x else x for x in rows]
-        back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
-        if r in SUN: back = [np.vstack([x, sky]) if x is not None else None for x in back]
-        for k in range(16):             # rows that never showed: like the nearest one
-            if back[k] is None: back[k] = next(back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None)
+        S, ends = samples(r)
+        best = None
+        for more in ([], ends[::2], ends) if ends else ([],):   # last the scenery: the sky is its
+            h = []
+            c = colours(e, r, more + S, h)
+            bad = error(e, r, S[::3], *c[1:]) * .75 + error(e, r, ends[::2], *c[1:]) * .25
+            if best is None or bad < best[0]: best = bad, c, h, len(more)
+        usual, front, back = best[1]
+        hud += best[2]
+        print('set %d: error %.0f with %d of the temples' % (r, best[0] / 1000, best[3]), flush=True)
         out.append(np.vstack([usual, front.reshape(-1, 3)] + back))
         if len(sys.argv) > 3 and len(S) > 3:
             e.restore(S[len(S) * 2 // 3])

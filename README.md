@@ -42,7 +42,6 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
 ## Building the disk
 
     python3 tools/samples.py roms                      # once: a few minutes
-    python3 tools/samples.py roms temples              # once
     cd amiga
     python3 tools/palettes.py ../roms build/palettes.bin
     sh build.sh                                        # build/rygar.adf
