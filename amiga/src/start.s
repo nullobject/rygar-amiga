@@ -4,7 +4,7 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight
 	xdef	read_r,sound_out
 	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
 
@@ -87,6 +87,32 @@ sound_out:
 	addq.l	#4,sp
 	movem.l	(sp)+,d0-d1/a0-a1/a4
 	move.w	(sp)+,ccr
+	rts
+
+; u32 eight(a0 const u8 *s, a1 const u32 *t): see hw.h
+two	macro
+	moveq	#0,d1
+	move.b	(a0)+,d1
+	add.w	d1,d1
+	add.w	d1,d1
+	move.w	d1,a2
+	lsr.w	#4,d1
+	and.w	#$3c,d1
+	\1.l	(a1,d1.w),d0
+	add.l	d0,d0
+	move.w	a2,d1
+	and.w	#$3c,d1
+	or.l	(a1,d1.w),d0
+	endm
+_eight:	move.l	a2,-(sp)
+	two	move
+	add.l	d0,d0
+	two	or
+	add.l	d0,d0
+	two	or
+	add.l	d0,d0
+	two	or
+	move.l	(sp)+,a2
 	rts
 
 ; void copy_longs(u32 *to, const u32 *from, u32 n)
