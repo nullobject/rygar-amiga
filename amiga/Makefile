@@ -1,8 +1,9 @@
-# Rygar for the Amiga (OCS): vbcc (its kick13 configuration), vasmm68k_mot, vlink, fs-uae.
+# Rygar for the Amiga (OCS): vbcc (its kick13 configuration) or GCC, vasmm68k_mot, vlink, fs-uae.
 # Run `make help` for targets.
 #
 # Common overrides:
 #   DEFS=...   extra C defines: -DSHOW_RATE (or =2), -DTEST_ROUND=n -DTEST_FG=n -DTEST_BG=n
+#   GCC=...    compile with this m68k-amigaos-gcc (github.com/blitterstudio/m68k-amigaos-gcc) instead of vbcc
 #   OPT_main=... extra flags for main.c alone, after CFLAGS
 #   FSUAE_ARGS / KICK13
 
@@ -12,8 +13,17 @@ KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 # The target machine: an A500 with 1MB of chip RAM, Kickstart 1.3.
 FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
 
+ifeq ($(GCC),)
+CC68K = vc
 # -O=895: -O2 without unrolling loops, there is no room for it. -sd: variables by way of a4, see start.s.
 CFLAGS = +kick13 -c99 -cpu=68000 -O=895 -size -sd -no-alias-opt -Isrc
+else
+CC68K = $(GCC)
+# -fbaserel: variables by way of a4, see start.s. Only main.c needs to be fast
+CFLAGS = -m68000 -Os -fbaserel -fno-strict-aliasing -fomit-frame-pointer -ffreestanding -fno-builtin \
+         -fno-tree-loop-distribute-patterns -Wall -Isrc
+build/main.o: CFLAGS += -O2 -fno-gcse
+endif
 
 ADF = build/rygar.adf
 OBJ = build/start.o build/main.o build/palettes.o build/audio.o build/sound_data.o
@@ -31,10 +41,10 @@ all: $(ADF)
 $(ROMS):
 	@echo "$@ is missing: put the ROM files of the MAME set rygar in roms/" >&2; exit 1
 
-# Rebuild when DEFS or OPT_main changes (make only sees timestamps otherwise).
+# Rebuild when GCC, DEFS or OPT_main changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
 	@mkdir -p build
-	@echo '$(OPT_main) $(DEFS)' | cmp -s - $@ || echo '$(OPT_main) $(DEFS)' > $@
+	@echo 'GCC=$(GCC) $(OPT_main) $(DEFS)' | cmp -s - $@ || echo 'GCC=$(GCC) $(OPT_main) $(DEFS)' > $@
 FORCE:
 
 # ---- Made from the ROMs ----
@@ -61,10 +71,10 @@ build/sound_data.c build/sound_chip.bin &: tools/sounds.py ../tools/sound.py ../
 
 # ---- The program ----
 build/%.o: src/%.c $(wildcard src/*.h) build/defs.stamp
-	vc $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
+	$(CC68K) $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
 
 build/%.o: build/%.c $(wildcard src/*.h) build/defs.stamp
-	vc $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
+	$(CC68K) $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
 
 # one source with the game in it: most calls are short ones then
 build/start.o: src/start.s src/rt.s $(GAME)

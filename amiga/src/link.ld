@@ -2,14 +2,14 @@
  * stacks: see hw.h for what lies between. mkadf.py checks the sizes. */
 SECTIONS {
   . = 0x1000;
-  .text : { build/start.o(code) *(CODE code) *(DATA data) }
+  .text : { build/start.o(code) *(CODE code) *(DATA data) *(.text) *(.data) }
   . = ALIGN(4);
   _text_end = .; /* pair_tab takes what is left, see main.c */
   . = 0xec800;
   .bss (NOLOAD) : {
     __bss_start = .;
     _SDA_BASE_ = . + 0x7ffe; /* a4: reaches the first 64K */
-    *(__MERGED) *(vars) *(BSS bss) *(COMMON)
+    *(__MERGED) *(vars) *(.bss) *(BSS bss) *(.bssfar) *(COMMON)
     . = ALIGN(4);
     _end = .;
   }

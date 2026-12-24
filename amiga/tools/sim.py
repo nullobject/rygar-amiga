@@ -190,14 +190,15 @@ def c_labels(src):
 
 
 def defs():
-    """OPT_main and DEFS of the last build, so that make sees no change"""
+    """GCC, OPT_main and DEFS of the last build, so that make sees no change"""
     text = open(BUILD + '/defs.stamp').read().split()
-    return ['OPT_main=' + ' '.join(x for x in text if x[:2] != '-D'), 'DEFS=' + ' '.join(x for x in text if x[:2] == '-D')]
+    return [text[0], 'OPT_main=' + ' '.join(x for x in text[1:] if x[:2] != '-D'), 'DEFS=' + ' '.join(x for x in text if x[:2] == '-D')]
 
 
 def names_of(sym):
     """sorted (address, name) of the program: C functions start with _, all else is the game or start.s"""
     out = [(v, k) for k, v in sym.items() if v < sym['__bss_start'] and not re.match(r'l\d+$', k)]
+    if defs()[0] != 'GCC=': return sorted(out)              # GCC names its static functions
     for l in open(BUILD + '/rygar.map'):                    # a label's number can be in both files
         m = re.match(r'\s+(\w{8}) - (\w{8}) (src/\w+\.c)\(CODE\)', l)
         if m: lo, hi, names = int(m[1], 16), int(m[2], 16), c_labels(m[3])

@@ -52,6 +52,7 @@ make only what changed. `make DEFS=...` passes defines to the C code; `-DSHOW_RA
 pictures a second. Program space is nearly full: the build says how much is left.
 
 Needs vbcc with its kick13 target, vasmm68k_mot and vlink, as oscar-amiga does.
+`make GCC=/path/to/m68k-amigaos-gcc` compiles the C with [GCC for AmigaOS](https://github.com/blitterstudio/m68k-amigaos-gcc) instead of vbcc.
 It boots on an A500 with 1 MB of chip memory. Joystick in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts, 2 starts a game for two.
 
 ## Display
