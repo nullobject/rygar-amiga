@@ -95,6 +95,50 @@ static u32 overlay_rows;         /* rows of text to look through again */
 #define BACK(a) (back ? (a)[1] : (a)[0]) /* without the multiplication of a[back] */
 #define RECT(a, n) ((rect *)((u8 *)(a) + MULU(n, sizeof(rect))))
 
+#ifdef BENCH
+/* For tools/bench.py: a play that is the same every time, whatever the speed: two steps a picture, keys and
+ * random numbers from a formula (see read_r in start.s). The serial port gets a line for each picture: the raster
+ * lines that the game and the drawing took, without the waits and the work done ahead in the time left over */
+static u16 bench_game, bench_draw, bench_from;
+static u16 now_line(void) {
+  u16 v, a, b;
+  do { v = vblanks; a = *(volatile u16 *)0xdff004; b = *(volatile u16 *)0xdff006; } while (v != vblanks || a != *(volatile u16 *)0xdff004);
+  return v * 313 + ((a & 1) << 8 | b >> 8);
+}
+#define BENCH_FROM() (bench_from = now_line())
+#define BENCH_TO(x) ((x) = now_line() - bench_from)
+static void bench_word(u16 v) {
+  u16 i;
+  REG(0x32) = 30;                       /* 115200 baud */
+  for (i = 0; i < 4; i++, v <<= 4) { while (!(REG(0x18) & 0x2000)) ; REG(0x30) = 0x100 | "0123456789abcdef"[v >> 12]; }
+}
+static void bench_report(void) {
+  const u8 *s = SPRITE_RAM;
+  u16 i, n = 0, sum = 0;
+  for (i = 0; i < 128; i++, s += 8) if (s[0] & 4) n++;
+  for (i = 0; i < 0x800; i++) sum = (u16)(sum << 1 | sum >> 15) + Z80(0xc000)[i];
+  bench_word(bench_game); bench_word(bench_draw); bench_word(n); bench_word(sum);
+  while (!(REG(0x18) & 0x2000)) ;
+  REG(0x30) = 0x100 | 10;
+}
+static void bench_inputs(void) {
+  static u16 pictures, r, left;
+  static u8 joy;
+  pictures++;
+  INPUTS[0] = INPUTS[1] = 0;
+  INPUTS[4] = pictures >= 20 && pictures < 24 ? 8 : pictures >= 70 && pictures < 74 ? 2 : 0;
+  if (pictures < 100) { r = 0x1234; return; }
+  r = MULU(r, 25173) + 13849;
+  if (!left) { static const u8 way[8] = {8, 8, 8, 8, 8, 4, 2, 0}; joy = way[r >> 13]; left = 10 + (r >> 8 & 31); }
+  left--;
+  INPUTS[0] = joy;
+  INPUTS[1] = (r >> 4 & 31) < 2 ? 1 : (r >> 4 & 31) < 5 ? 2 : 0;
+}
+#else
+#define BENCH_FROM()
+#define BENCH_TO(x)
+#endif
+
 #ifdef SHOW_RATE
 /* bars over the HUD: pictures a second, 8 pixels each, then with 2 the raster lines, 4 a pixel, that the
  * parts of the last picture took */
@@ -1769,9 +1813,10 @@ static void draw(void) {
   repeat_start(fg.buf[back], RING);
   if (sun_drawn) { sun_drawn = 0; repeat_start(sun_buf[back], SUN_RING); }
   copper_list();
-  if (first) return;
+  if (first) { BENCH_TO(bench_draw); return; }
   draw_part(&fg, 6);
   draw_part(&bg, 4);
+  BENCH_TO(bench_draw);
   /* more in the time that is left; when there is none only in every other picture */
   if (phase & 1 || spare()) do {
     seen = converted;
@@ -1883,15 +1928,25 @@ int main(void) {
     if (due < 2) due = 2;
     stepped = vblanks;
     inputs(due);
+#ifdef BENCH
+    due = 2;
+    bench_inputs();
+#endif
+    BENCH_FROM();
     LAP();
 #ifdef TEST_ROUND
     test_round();
 #endif
     while (due--) { no_sprites = due; game_tick_c(); }
+    BENCH_TO(bench_game);
     LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */
     LAP();
+    BENCH_FROM();
     draw();
+#ifdef BENCH
+    bench_report();
+#endif
 #ifdef SHOW_RATE
     show_times();
 #endif

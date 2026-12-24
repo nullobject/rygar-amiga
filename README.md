@@ -22,6 +22,7 @@ from them (listings, translated code, graphics, disks) stay out of the repositor
 | `amiga/src/audio.c` | the sound program and the FM channels on Paula |
 | `amiga/tools/palettes.py`, `sounds.py` | make the colours, and the waves, volume tables and samples |
 | `amiga/tools/sim.py` | runs the Amiga program on a bare 68000: pictures next to the arcade's, profiles |
+| `amiga/tools/bench.py` | times crowded fights on the emulated A500, in a game that plays the same every time; compares two versions |
 | `amiga/tools/checksound.py` | the Amiga's sound next to the arcade's: same notes at the same ticks, or WAV files |
 | `tools/mockup.py` | the arcade picture within OCS colour limits |
 
