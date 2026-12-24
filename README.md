@@ -32,7 +32,7 @@ from them (listings, translated code, graphics, disks) stay out of the repositor
     python3 tools/fuzz68k.py roms 3000 1               # random play in each round
     python3 tools/fuzz68k.py roms 30000 1 whole        # whole games
 
-Needs numpy, machine68k and m68k-linux-gnu-as/ld.
+Needs numpy, machine68k, vasmm68k_mot and vlink.
 
 In lockstep mode the interrupt comes only while the main program waits for it, on both
 sides; `ld a,r` (the game's random numbers) is replayed from the arcade side.
@@ -41,13 +41,41 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
 
 ## Building the disk
 
-    python3 tools/samples.py roms                      # once: a few minutes
     cd amiga
-    python3 tools/palettes.py ../roms build/palettes.bin
-    sh build.sh                                        # build/rygar.adf
+    make            # build/rygar.adf, a boot floppy, and build/hd/rygar, a program for a hard drive
+    make run        # and start it in fs-uae from a hard drive
+    make run-adf    # or from the floppy
+    make check      # compare the translated program and the sound with the arcade's
+    make help       # all targets
 
-Needs m68k-linux-gnu gcc and binutils. It boots on an A500 with 1 MB of chip memory. Joystick
-in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts, 2 starts a game for two.
+The first build takes about six minutes: it plays the whole game for the palettes. Later ones
+make only what changed. `make DEFS=...` passes defines to the C code; `-DSHOW_RATE` shows the
+pictures a second. Program space is nearly full: the build says how much is left.
+
+Needs GCC 16.2 from [m68k-amigaos-gcc](https://github.com/blitterstudio/m68k-amigaos-gcc),
+vasmm68k_mot and vlink. `make` takes the GCC in `~/.local/opt/amiga-gcc-16.2`, or else the
+`m68k-amigaos-gcc` in the PATH; `make GCC=/path/to/m68k-amigaos-gcc` takes another one.
+vbcc is optional: `make GCC=` compiles with it and its kick13 target, for a slower game.
+
+Only the C compiler and its binutils are needed, not the libraries. These commands build them from
+the sources that m68k-amigaos-gcc uses, all in the home folder (needs a C++ compiler, flex, bison, gmp, mpfr and mpc):
+
+    P=$HOME/.local/opt/amiga-gcc-16.2
+    mkdir -p ~/.local/src/amiga-gcc && cd ~/.local/src/amiga-gcc
+    git clone --depth 1 -b amiga-2.46 https://github.com/AmigaPorts/binutils-gdb binutils
+    git clone --depth 1 -b amiga16.2 https://github.com/AmigaPorts/gcc gcc
+    mkdir build-binutils build-gcc
+    cd build-binutils
+    ../binutils/configure --prefix=$P --target=m68k-amigaos --disable-werror --disable-nls --disable-gdb --disable-sim --disable-gprof --disable-gprofng --disable-libdecnumber --disable-readline --without-msgpack
+    make -j8 MAKEINFO=true all-gas all-binutils all-ld
+    make MAKEINFO=true install-gas install-binutils install-ld
+    cd ../build-gcc
+    export PATH=$P/bin:$PATH
+    ../gcc/configure --prefix=$P --target=m68k-amigaos --enable-languages=c --disable-nls --disable-libssp --disable-shared --disable-threads --disable-multilib --disable-lto --disable-bootstrap --disable-werror --without-headers --without-isl --without-zstd
+    make -j8 MAKEINFO=true all-gcc
+    make MAKEINFO=true install-gcc
+
+It boots on an A500 with 1 MB of chip memory. Joystick in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts, 2 starts a game for two.
 
 ## Display
 

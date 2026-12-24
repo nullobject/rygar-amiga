@@ -9,6 +9,47 @@ typedef signed char s8;
 typedef short s16;
 typedef long s32;
 
+/* The C code is for vbcc and for GCC with AmigaOS support, see the Makefile */
+#ifdef __VBCC__
+#define RARE
+#define NOINLINE
+#define INLINE inline
+/* 16-bit results of the 68000's own division: in C both sides would become 32 bits and go through a library */
+u16 divu(__reg("d0") u32 a, __reg("d1") u16 b) = "\tdivu.w\td1,d0";
+u16 modu(__reg("d0") u32 a, __reg("d1") u16 b) = "\tdivu.w\td1,d0\n\tswap\td0";
+#define DIVU(a, b) divu((u16)(a), b)
+#define MODU(a, b) modu((u16)(a), b)
+/* and of multiplication: 16 by 16 bits, where C multiplies 32 by 32 in three steps. That goes for a[i]
+ * too when the size of an element is no power of two */
+__regsused("d0/d1") u32 mulu(__reg("d0") u16 a, __reg("d1") u16 b) = "\tmulu.w\td1,d0";
+#define MULU(a, b) mulu(a, b)
+/* v to four bytes, two apart */
+__regsused("") void movep(__reg("d0") u32 v, __reg("a0") u8 *to) = "\tmovep.l\td0,(0,a0)";
+/* v >> 16 */
+__regsused("d0") u16 high(__reg("d0") u32 v) = "\tswap\td0";
+/* are 16 bytes not the same? */
+__regsused("d0/d1/a0/a1") u32 differ(__reg("a0") const u32 *a, __reg("a1") const u32 *b) =
+  "\tmove.l\t(a0)+,d0\n\tsub.l\t(a1)+,d0\n\tmove.l\t(a0)+,d1\n\tsub.l\t(a1)+,d1\n\tor.l\td1,d0\n"
+  "\tmove.l\t(a0)+,d1\n\tsub.l\t(a1)+,d1\n\tor.l\td1,d0\n\tmove.l\t(a0),d1\n\tsub.l\t(a1),d1\n\tor.l\td1,d0";
+__regsused("d0") u16 blitter_busy(void) = "\tmoveq\t#$40,d0\n\tand.b\t$dff002,d0";
+/* waits until the blitter is ready */
+__regsused("") void blitter_done(void) = "\ttst.w\t$dff002\n\tbtst\t#6,$dff002\n\tbne.s\t*-8";
+#else
+/* what runs now and then: one copy is enough */
+#define RARE __attribute__((noinline))
+#define NOINLINE __attribute__((noinline))
+#define INLINE inline __attribute__((always_inline))
+/* GCC does these well by itself */
+#define DIVU(a, b) ((u16)((u16)(a) / (u16)(b)))
+#define MODU(a, b) ((u16)((u16)(a) % (u16)(b)))
+#define MULU(a, b) ((u32)(u16)(a) * (u16)(b))
+static INLINE void movep(u32 v, u8 *to) { __asm__ volatile ("movep%.l %0,%1@(0)" : : "d"(v), "a"(to) : "memory"); }
+#define high(v) ((u16)((v) >> 16))
+#define differ(a, b) ((a)[0] != (b)[0] || (a)[1] != (b)[1] || (a)[2] != (b)[2] || (a)[3] != (b)[3])
+#define blitter_busy() (*(volatile u16 *)0xdff002 & 0x4000)
+#define blitter_done() do { (void)blitter_busy(); while (blitter_busy()) ; } while (0)
+#endif
+
 #define REG(o) (*(volatile u16 *)(0xdff000 + (o)))
 #define REGP(o) (*(volatile u32 *)(0xdff000 + (o)))
 #define CIAA(o) (*(volatile u8 *)(0xbfe001 + ((o) << 8)))
@@ -41,6 +82,12 @@ void game_boot(void);
 void game_tick_c(void);
 u16 sprite_list(const u8 *end, u32 n, const u8 **list); /* those of n entries that are on, last to first */
 extern u16 no_sprites; /* the next step's sprite list won't be drawn */
+/* 8 pixels of 4 bits, left one first, to a byte for each plane: t has the plane bits of each pixel value */
+#ifdef __VBCC__
+u32 eight(__reg("a0") const u8 *s, __reg("a1") const u32 *t);
+#else
+u32 eight(const u8 *s __asm__("a0"), const u32 *t __asm__("a1"));
+#endif
 void copy_longs(u32 *to, const u32 *from, u32 n);
 u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs, const u8 *base); /* offsets from base of the words that changed */
 

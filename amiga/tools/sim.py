@@ -5,7 +5,7 @@ For looking at pictures next to the arcade's, and for finding out where the time
 
 usage: sim.py romdir pictures out.png [first [every]] [--demo N] [--profile]
 """
-import collections, os, subprocess, sys
+import bisect, collections, os, re, subprocess, sys, tempfile
 import numpy as np
 import machine68k as M
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools')]
@@ -21,10 +21,7 @@ SLICE = 256                                     # cycles between looks at the bl
 class Sim:
     def __init__(self, romdir):
         R = rygar_emu.load_roms(romdir)
-        self.sym = {}
-        for l in subprocess.check_output(['m68k-linux-gnu-nm', '-n', BUILD + '/rygar.elf'], text=True).split('\n'):
-            w = l.split()
-            if len(w) == 3: self.sym[w[2]] = int(w[0], 16)
+        self.sym = {n: int(a, 16) for a, n in (l.split(':') for l in open(BUILD + '/rygar.sym').read().split())}
         self.m = M.Machine(M.CPUType.M68000, 2048)
         self.mem, self.cpu = self.m.mem, self.m.cpu
         self.reg = collections.defaultdict(int)
@@ -167,14 +164,58 @@ class Sim:
     def z80(self, a, n=1): return self.mem.r_block(0x30000 + ((a ^ 0x8000) - 0x8000), n)
 
 
+def c_labels(src):
+    """vbcc's labels in a C file -> the function they are in: static functions have no name but l123. Compiles it
+    again, as make does but to assembly with line numbers"""
+    top, o = os.path.join(HERE, '..'), 'build/' + os.path.basename(src)[:-1] + 'o'
+    cmd = next(l for l in subprocess.check_output(['make', '-s', '-n', '-W', src, o] + defs(), cwd=top, text=True).split('\n') if l[:3] == 'vc ')
+    with tempfile.TemporaryDirectory() as d:
+        a = cmd.split(); a[a.index('-c')] = '-S'; a[a.index('-o') + 1] = d + '/a.s'
+        subprocess.check_call(a + ['-g'], cwd=top)
+        asm = open(d + '/a.s').read().split('\n')
+    starts = []
+    for i, l in enumerate(open(os.path.join(top, src)), 1):
+        m = re.match(r'(?!return|else)[a-z_][\w *]*?(\w+)\([^;]*\{', l)
+        if m: starts.append((i, m[1]))
+    out, wait = {}, []
+    for l in asm:
+        m = re.match(r'(\w+)\s*$', l)
+        if m: wait.append(m[1])
+        m = re.match(r'\s+debug\s+(\d+)', l)
+        if m:
+            k = bisect.bisect(starts, (int(m[1]) + 1,)) - 1
+            for w in wait: out[w] = '_' + starts[k][1] if k >= 0 else '_?'
+            wait = []
+    return out
+
+
+def defs():
+    """GCC, OPT_main and DEFS of the last build, so that make sees no change"""
+    text = open(BUILD + '/defs.stamp').read().split()
+    return [text[0], 'OPT_main=' + ' '.join(x for x in text[1:] if x[:2] != '-D'), 'DEFS=' + ' '.join(x for x in text if x[:2] == '-D')]
+
+
+def names_of(sym):
+    """sorted (address, name) of the program: C functions start with _, all else is the game or start.s"""
+    out = [(v, k) for k, v in sym.items() if v < sym['__bss_start'] and not re.match(r'l\d+$', k)]
+    if defs()[0] != 'GCC=': return sorted(out)              # GCC names its static functions
+    for l in open(BUILD + '/rygar.map'):                    # a label's number can be in both files
+        m = re.match(r'\s+(\w{8}) - (\w{8}) (src/\w+\.c)\(CODE\)', l)
+        if m: lo, hi, names = int(m[1], 16), int(m[2], 16), c_labels(m[3])
+        else: continue
+        for l in open(BUILD + '/rygar.sym'):
+            a, n = l.split(':'); a = int(a, 16)
+            if lo <= a < hi and n.strip() in names: out.append((a, names[n.strip()]))
+    return sorted(out)
+
+
 def main():
     from PIL import Image
-    import bisect
     a = [x for x in sys.argv[1:] if x[:2] != '--']
     n, first, every = int(a[1]), int(a[3]) if len(a) > 3 else 0, int(a[4]) if len(a) > 4 else 25
     s = Sim(a[0]); pics = []; emu = rygar_emu.Rygar(a[0])
-    names = sorted((v, k) for k, v in s.sym.items() if v < s.sym['__bss_start']); keys = [x[0] for x in names]
     prof = collections.Counter() if '--profile' in sys.argv else None
+    names = names_of(s.sym) if prof is not None else []; keys = [x[0] for x in names]
     log = []
     def got(sim):
         log.append((sim.cycles, list(sim.blits))); sim.blits.clear()
@@ -199,15 +240,10 @@ def main():
             i = bisect.bisect_right(keys, pc) - 1
             nm = names[i][1] if i >= 0 else '?'
             if nm[0] != '_': game[nm] += c
-            t[nm if nm[0] == '_' and nm in C_NAMES(s) else 'game'] += c
+            t['game' if nm[0] != '_' or nm[:5] == '_game' else nm] += c
         tot = sum(t.values()); np_ = max(1, s.pictures - first)
         for k, c in t.most_common(25): print('%-16s %5.1f%% %8d cycles a picture' % (k, 100 * c / tot, c // np_))
         print('the game:', ' '.join('%s:%d' % (k, c // np_) for k, c in game.most_common(40)))
-
-
-def C_NAMES(s):
-    return set(l.split()[2] for l in subprocess.check_output(['m68k-linux-gnu-nm', BUILD + '/main.o'], text=True).split('\n')
-               if len(l.split()) == 3) | {'_diff_words'}
 
 
 if __name__ == '__main__': main()

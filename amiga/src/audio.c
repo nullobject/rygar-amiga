@@ -54,7 +54,7 @@ static u8 queue[32];
 static volatile u8 queue_in;
 static u8 queue_out;
 static u8 mode; /* 4261 */
-static u8 changed = 1; /* a track has ENDED or RELOAD set */
+static u8 changed; /* a track has ENDED or RELOAD set */
 
 static void sample_start(u8 start);
 
@@ -196,7 +196,7 @@ static u16 tick(u16 n) {
 
 /* n ticks */
 static void run(u8 n) {
-  static u16 wait = 1, gone; /* ticks until one that matters, ticks the tracks don't know of yet */
+  static u16 wait, gone; /* ticks until one that matters, ticks the tracks don't know of yet */
   while (n) {
     if (queue_out != queue_in || changed) n--;
     else if (wait > n) { wait -= n; gone += n; return; }
@@ -349,6 +349,7 @@ static void share(void) {
 
 void audio_init(void) {
   u8 i;
+  changed = 1;
   for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
   for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; fm[i].sound = instruments; }
   for (i = 0; i < 4; i++) quiet(i);

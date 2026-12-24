@@ -1,13 +1,16 @@
 /* Program and data go from 1000 up to 1FFFF at most, variables to the top of chip memory below the
- * stacks: see hw.h for what lies between. */
+ * stacks: see hw.h for what lies between. mkadf.py checks the sizes. */
 SECTIONS {
   . = 0x1000;
-  .text : { build/start.o(.text) *(.text*) *(.rodata*) *(.data*) }
+  .text : { build/start.o(code) *(CODE code) *(DATA data) *(.text) *(.data) }
   . = ALIGN(4);
   _text_end = .; /* pair_tab takes what is left, see main.c */
-  ASSERT(. <= 0x20000, "program too large")
   . = 0xec800;
-  .bss : { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); _end = .; }
-  ASSERT(. <= 0xfd000, "too many variables")
-  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
+  .bss (NOLOAD) : {
+    __bss_start = .;
+    _SDA_BASE_ = . + 0x7ffe; /* a4: reaches the first 64K */
+    *(__MERGED) *(vars) *(.bss) *(BSS bss) *(.bssfar) *(COMMON)
+    . = ALIGN(4);
+    _end = .;
+  }
 }
