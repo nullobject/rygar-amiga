@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The boot floppy: boot block, then everything loaded from address 1000 up.
+"""The boot floppy: boot block, then everything loaded from address 1000 up. And the same as a
+program to start from a hard drive.
 
-usage: mkadf.py romdir program.bin boot.s out.adf
+usage: mkadf.py romdir program.bin boot.s out.adf out.exe
 """
 import os, subprocess, sys
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for p in ('../../tools',)]
@@ -40,3 +41,5 @@ b[4:8] = (~s & 0xffffffff).to_bytes(4, 'big')
 disk = bytes(b) + body
 print('%d KB of 880 used' % (len(disk) // 1024))
 open(sys.argv[4], 'wb').write(disk.ljust(901120, b'\0'))
+open(d + '/rygar.img', 'wb').write(body)
+subprocess.check_call(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-kick1hunks', '-nosym', '-DHD', '-DPROGSIZE=%d' % len(body), '-I' + d, '-o', sys.argv[5], sys.argv[3]])

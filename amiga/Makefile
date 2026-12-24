@@ -29,6 +29,7 @@ build/main.o: CFLAGS += -O2 -fno-gcse
 endif
 
 ADF = build/rygar.adf
+HD = build/hd/rygar
 OBJ = build/start.o build/main.o build/palettes.o build/audio.o build/sound_data.o
 GAME = ../build/game68k.s
 SAMPLES = ../out/samples/starts.pkl
@@ -39,7 +40,7 @@ ROMS = $(addprefix ../roms/,5.5p cpu_1f.bin cpu_4h.bin cpu_5j.bin cpu_5m.bin cpu
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
-all: $(ADF)
+all: $(ADF) $(HD)
 
 $(ROMS):
 	@echo "$@ is missing: put the ROM files of the MAME set rygar in roms/" >&2; exit 1
@@ -89,12 +90,22 @@ build/start.o: src/start.s src/rt.s $(GAME)
 build/rygar.bin build/rygar.sym &: $(OBJ) src/link.ld
 	vlink -brawbin1 -T src/link.ld -symfile build/rygar.sym -M -o build/rygar.bin $(OBJ) > build/rygar.map
 
-$(ADF): tools/mkadf.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/rygar.sym build/sound_chip.bin $(ROMS)
-	$(PY) tools/mkadf.py ../roms build/rygar.bin src/boot.s $@
+$(ADF) $(HD) &: tools/mkadf.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/rygar.sym build/sound_chip.bin $(ROMS)
+	@mkdir -p build/hd/s
+	@echo sys:rygar > build/hd/s/startup-sequence
+	$(PY) tools/mkadf.py ../roms build/rygar.bin src/boot.s $(ADF) $(HD)
 
 # ---- Running and checking ----
+FSUAE = SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --automatic_input_grab=0
+
+# from a hard drive, which is the folder build/hd
 run: all
-	SDL_VIDEODRIVER=x11 fs-uae --amiga_model=A500 --kickstart_file="$(KICK13)" --floppy_drive_0=$(ADF) --automatic_input_grab=0 $(FSUAE_ARGS)
+	$(FSUAE) --hard_drive_0=build/hd $(FSUAE_ARGS)
+
+adf: $(ADF)
+
+run-adf: adf
+	$(FSUAE) --floppy_drive_0=$(ADF) $(FSUAE_ARGS)
 
 # The translated program (attract mode) and the sound program next to the arcade's.
 check: check-game check-sound
@@ -111,12 +122,13 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  all          Build the boot floppy, build/rygar.adf (default; the first time takes minutes)"
-	@echo "  run          Build and boot it in fs-uae"
+	@echo "  all          Build the boot floppy, build/rygar.adf, and the program build/hd/rygar (default; the first time takes minutes)"
+	@echo "  run          Build and start it in fs-uae from a hard drive"
+	@echo "  run-adf      Build and boot the floppy in fs-uae"
 	@echo "  check        Compare the translated program and the sound with the arcade's"
 	@echo "  check-game   Only the program (needs machine68k)"
 	@echo "  check-sound  Only the sound"
 	@echo "  clean        Remove what was built, but not the samples in ../out (the next build takes 2 minutes)"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run check check-game check-sound clean help FORCE
+.PHONY: all run adf run-adf check check-game check-sound clean help FORCE

@@ -42,8 +42,9 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
 ## Building the disk
 
     cd amiga
-    make            # build/rygar.adf
-    make run        # and boot it in fs-uae
+    make            # build/rygar.adf, a boot floppy, and build/hd/rygar, a program for a hard drive
+    make run        # and start it in fs-uae from a hard drive
+    make run-adf    # or from the floppy
     make check      # compare the translated program and the sound with the arcade's
     make help       # all targets
 
