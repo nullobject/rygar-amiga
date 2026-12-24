@@ -6,7 +6,7 @@ GSTACK	equ	$ff000
 
 	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites
 	xdef	read_r,sound_out
-	xref	_slow_sprite,_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
+	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
 
 	section	code,code
 _start:
@@ -109,13 +109,13 @@ _copy_longs:
 .in:	dbra	d0,.one
 	rts
 
-; u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs)
+; u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs, const u8 *base)
 _diff_words:
 	movem.l	d2-d3/a2-a3,-(sp)
 	move.l	20(sp),a0
 	move.l	24(sp),a1
 	move.l	28(sp),a2
-	move.l	a0,a3
+	move.l	36(sp),a3
 	moveq	#0,d0
 	move.l	32(sp),d1
 	subq.w	#1,d1
@@ -156,16 +156,12 @@ _blit_sprites:
 	move.l	(a2),d1
 	cmp.b	#$c0,d1				; the sun is behind the background
 	bcc	.in
-	cmp.l	20(a5),a2			; one of Rygar's?
-	bcs.s	.soft
-	cmp.l	24(a5),a2
-	bls	.slow
 .soft:	move.w	a2,d0				; its number
 	and.w	#$3f8,d0
 	lsr.w	#1,d0
 	move.l	(a5),a0
 	cmp.l	(a0,d0.w),d1
-	bne	.slow
+	bne	.changed
 	lsr.w	#1,d0
 	add.w	d0,a0
 	move.w	512(a0),d0
@@ -190,7 +186,7 @@ _blit_sprites:
 	ble	.in
 	bra	.slow
 .in_left:
-	add.w	30(a5),d4			; d4 x in the words fetched
+	add.w	22(a5),d4			; d4 x in the words fetched
 	swap	d6
 	moveq	#0,d3
 	move.b	d6,d3
@@ -202,11 +198,11 @@ _blit_sprites:
 	beq.s	.below
 	sub.w	#256,d5
 .below:	add.w	d6,d5				; d5 y
-	cmp.w	28(a5),d5
+	cmp.w	20(a5),d5
 	blt	.slow
 	move.w	d5,d6
 	add.w	d3,d6
-	cmp.w	60(a5),d6
+	cmp.w	52(a5),d6
 	bgt	.slow
 	move.w	d4,d6
 	lsr.w	#4,d6
@@ -214,12 +210,12 @@ _blit_sprites:
 	add.w	d2,d0
 	cmp.w	#17,d0
 	bhi	.slow
-	add.w	32(a5),d5
+	add.w	24(a5),d5
 	and.w	#255,d5
 	add.w	d5,d5
 	move.l	12(a5),a0
 	move.w	(a0,d5.w),d5
-	add.w	34(a5),d5
+	add.w	26(a5),d5
 	add.w	d6,d6
 	add.w	d6,d5
 	cmp.w	#30720,d5			; RING
@@ -232,7 +228,7 @@ _blit_sprites:
 	add.w	d5,d0
 	cmp.w	#30720,d0
 	bhi	.slow
-	move.l	56(a5),a0
+	move.l	48(a5),a0
 	move.w	(a0),d0
 	cmp.w	#320,d0
 	bcc	.slow
@@ -247,7 +243,7 @@ _blit_sprites:
 	move.w	d0,a3
 	add.w	d0,d0
 	add.w	a3,d0
-	move.l	52(a5),a0
+	move.l	44(a5),a0
 	add.w	d0,a0
 	move.w	d3,d0
 	add.w	d3,d3
@@ -259,7 +255,7 @@ _blit_sprites:
 	add.w	d5,a3
 	lsr.w	#7,d1				; size * 2
 	and.w	#6,d1
-	lea	36(a5),a0
+	lea	28(a5),a0
 	add.w	d1,a0
 	move.w	d2,d5
 	add.w	d5,d5
@@ -291,6 +287,14 @@ _blit_sprites:
 .in:	dbra	d7,.sprite
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
+.changed:
+	move.l	a2,-(sp)
+	jsr	_find_bob
+	addq.l	#4,sp
+	tst.w	d0
+	beq.s	.in
+	move.l	(a2),d1
+	bra	.soft
 .slow:	move.l	a2,-(sp)
 	jsr	_slow_sprite
 	addq.l	#4,sp

@@ -25,6 +25,7 @@ static struct fm {
   u8 loud;                   /* this frame, 0-79 */
   u8 twice;                  /* louder by this: another channel has the same note */
   u16 age, released;         /* released: attenuation since the note was let go, in 1/8 */
+  const struct instrument *sound; /* &instruments[instrument] */
 } fm[9];
 
 static u8 event; /* a channel does something new: Paula has to hear at once */
@@ -185,6 +186,7 @@ static u16 tick(u16 n) {
     if ((t->flags & (MUTED | RELOAD)) == RELOAD) {
       t->flags &= ~RELOAD;
       f->instrument = t->instrument;
+      f->sound = &instruments[t->instrument];
       f->att = t->att;
     }
   }
@@ -265,12 +267,14 @@ static void sample_start(u8 start) {
 
 /* how much a channel is heard now, 0-79 */
 static u8 loudness(struct fm *f) {
-  const struct instrument *i;
-  u16 a;
+  const struct instrument *i = f->sound;
+  u16 a = i->frames, last;
   if (f->on) f->cut = 0;
-  else if (f->cut) return 0;
-  i = &instruments[f->instrument];
-  a = i->env[f->age < i->frames ? f->age : i->frames - 1] + f->att + (f->released >> 3);
+  last = f->age;
+  if (last >= a) last = a - 1;
+  a = f->released >> 3;
+  a += i->env[last];
+  a += f->att;
   if (a < SILENT) return SILENT - a;
   if (!f->on) f->cut = 1; /* it won't come back */
   return 0;
@@ -287,7 +291,7 @@ static u16 period(const struct instrument *i, u8 note) {
 
 static void show(u8 v, struct fm *f) {
   struct voice *o = &voices[v];
-  const struct instrument *i = &instruments[f->instrument];
+  const struct instrument *i = f->sound;
   u8 stage = 0, level = 0;
   if (o->stage != 0xff && o->instrument == f->instrument && o->note == f->note && f->age >= o->from && f->age < o->until) goto same;
   while (stage + 1 < i->stages && f->age >= i->from[stage + 1]) stage++;
@@ -310,24 +314,28 @@ static void show(u8 v, struct fm *f) {
     }
   }
 same:
-  AUD(v, 8) = volume[f->loud + f->twice < SILENT ? SILENT - f->loud - f->twice : 0];
+  stage = f->loud + f->twice;
+  AUD(v, 8) = volume[stage < SILENT ? SILENT - stage : 0];
 }
 
 static void share(void) {
-  u8 v, c;
+  u8 v, c, note;
   struct fm *f, *k;
-  for (f = fm; f < fm + 9; f++) { f->twice = 0; f->loud = f->cut && !f->on ? 0 : loudness(f); }
-  for (v = 0; v < 4; v++) {
-    if (voices[v].channel < 0) continue;
-    f = &fm[voices[v].channel];
-    if (!f->loud) { f->voice = -1; quiet(v); } else voices[v].score = f->loud + (f->effect ? 60 : 0);
+  u16 left;
+  for (f = fm, left = 9; left; left--, f++) { f->twice = 0; f->loud = f->cut && !f->on ? 0 : loudness(f); }
+  for (f = fm, left = 9; left; left--, f++) {
+    s8 w = f->voice;
+    if (w < 0) continue;
+    if (!f->loud) { f->voice = -1; quiet(w); }
+    else { u8 score = f->loud; if (f->effect) score += 60; voices[w].score = score; }
   }
   for (f = fm, c = 0; c < 9; c++, f++) {
     u8 best = 0, score = f->loud;
     if (!score || f->voice >= 0) continue;
-    for (k = fm; k < fm + 9; k++) /* the same note twice is only louder */
-      if (k->note == f->note && k->voice >= 0 && k->instrument == f->instrument && k->loud + 4 >= score) break;
-    if (k < fm + 9) { k->twice = 4; continue; }
+    note = f->note;
+    for (k = fm, left = 9; left; left--, k++) /* the same note twice is only louder */
+      if (k->note == note && k->voice >= 0 && k->sound == f->sound && k->loud + 4 >= score) break;
+    if (left) { k->twice = 4; continue; }
     if (f->effect) score += 60;
     for (v = 1; v < 4; v++) if (voices[v].score < voices[best].score) best = v;
     /* a note that already sounds elsewhere is not cut for one that is hardly louder */
@@ -342,7 +350,7 @@ static void share(void) {
 void audio_init(void) {
   u8 i;
   for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
-  for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; }
+  for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; fm[i].sound = instruments; }
   for (i = 0; i < 4; i++) quiet(i);
   REG(0x9e) = 0xff; /* no modulation */
   REG(0x96) = 0x820f;
@@ -360,9 +368,9 @@ void audio_vblank(void) {
   static u8 passed;
   struct fm *f;
   u8 v;
-  u16 requests = REG(0x1e);
+  u16 left, requests = REG(0x1e);
   seen = 0;
-  for (v = 0; v < 4; v++)
+  if (requests & 0x780) for (v = 0; v < 4; v++)
     if (voices[v].sample && requests & 0x80 << v) { if (voices[v].sample == 2) quiet(v); else next_piece(v); }
   part += 624; /* 122 ticks a second */
   run(part >> 8);
@@ -372,13 +380,13 @@ void audio_vblank(void) {
   if (event || passed > 1) {
     event = 0;
     share();
-    for (v = 0; v < 4; v++) if (voices[v].channel >= 0) show(v, &fm[voices[v].channel]);
-    for (f = fm; f < fm + 9; f++) {
+    for (f = fm, left = 9; left; left--, f++) if (f->voice >= 0) show(f->voice, f);
+    for (f = fm, left = 9; left; left--, f++) {
       if (f->cut) continue;
       f->fresh = 0;
       if (f->age < 0x7fff) f->age += passed;
       if (!f->on && f->released < 0x1000) {
-        u16 r = instruments[f->instrument].release;
+        u16 r = f->sound->release;
         if (passed > 1) r += r;
         f->released += r;
       }

@@ -372,9 +372,26 @@ static void prepare(layer *l, u16 few) {
 static u16 rows_left(u16 off) { return (u16)(RING - off + ROW - 1) / (u16)ROW; }
 
 /* k rectangles of the foreground from its clean bitmap to another */
+/* The maps whose codes this picture compares with what is drawn: diff_map() gets the changes. The
+ * comparing is done while the blitter restores what the bobs covered, as far as it gets */
+static u16 changed_map[512], changed_text[1024];
+static struct scan { const u8 *now; u8 *shadow; u16 *list, at, bytes, n; } scans[2];
+
+static void start_scan(struct scan *s, const u8 *now, u8 *shadow, u16 *list, u16 bytes) {
+  s->now = now; s->shadow = shadow; s->list = list; s->bytes = bytes; s->at = s->n = 0;
+}
+static void scan_some(struct scan *s, u16 bytes) {
+  s->n += diff_words(s->now + s->at, s->shadow + s->at, s->list + s->n, bytes >> 2, s->now);
+  s->at += bytes;
+}
+
 static void copy_clean(const rect *r, u16 k, u8 *to) {
   HW;
   const u8 *from = fg.buf[2];
+  struct scan *s = scans[0].at != scans[0].bytes ? scans : scans + 1;
+  const u32 *p = (const u32 *)(s->now + s->at);
+  u32 *q = (u32 *)(s->shadow + s->at);
+  u16 left = (s->bytes - s->at) >> 4;   /* 16 bytes at a time */
   WAIT_BLIT();
   HP(0x40) = fade_in == HIDDEN ? 0x01000000UL : 0x09f00000UL; /* zeros while nothing but text shows */
   HP(0x44) = 0xffffffffUL;
@@ -384,7 +401,16 @@ static void copy_clean(const rect *r, u16 k, u8 *to) {
     for (;;) {
       const u8 *a = from + off;
       u8 *d = to + off;
-      WAIT_BLIT();
+      (void)HR(2);
+      while (HR(2) & 0x4000) if (left) {
+        if (p[0] != q[0] || p[1] != q[1] || p[2] != q[2] || p[3] != q[3])
+          s->n += diff_words((const u8 *)p, (u8 *)q, s->list + s->n, 4, s->now);
+        p += 4; q += 4;
+        if (!--left && s == scans) {
+          s->at = s->bytes; s++;
+          p = (const u32 *)(s->now + s->at); q = (u32 *)(s->shadow + s->at); left = (s->bytes - s->at) >> 4;
+        }
+      }
       HR(0x64) = mod; HR(0x66) = mod;
       HP(0x50) = (u32)a;
       HP(0x54) = (u32)d;
@@ -395,6 +421,7 @@ static void copy_clean(const rect *r, u16 k, u8 *to) {
       n = rows;
     }
   }
+  s->at = s->bytes - (left << 4);
 }
 
 /* tiles that changed and are still to go to the bitmap on the screen, once that is off it */
@@ -405,13 +432,14 @@ static u16 nlate;
 /* What changed in a map: some bytes of codes, and a while later as many of attributes, which hardly
  * ever change alone. Those are looked at if many codes did, and now and then */
 static u16 diff_map(const u8 *now, u8 *shadow, u16 *list, u16 bytes, u16 all) {
-  u16 n = diff_words(now, shadow, list, bytes >> 2), m;
+  struct scan *s = bytes == 1024 ? scans + 1 : scans;
+  u16 n;
+  if (s->now != now) start_scan(s, now, shadow, list, bytes);
+  if (s->at != bytes) scan_some(s, bytes - s->at);
+  s->now = 0;
+  n = s->n;
   if (n <= (bytes == 1024 ? 6 : 0) && !all) return n; /* of text, the clock's digits don't count */
-  list += n;
-  m = diff_words(now + bytes, shadow + bytes, list, bytes >> 2);
-  n += m;
-  for (; m; m--) *list++ += bytes;
-  return n;
+  return n + diff_words(now + bytes, shadow + bytes, list + n, bytes >> 2, now);
 }
 
 /* The game writes a column just before it comes into view: the two at that edge, for pictures
@@ -430,7 +458,9 @@ static u16 diff_edge(layer *l, s16 c, u16 *list) {
 
 /* follows the arcade's scroll registers and tilemap */
 static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
-  static u16 changed[512];
+  static u16 edge[64];
+  static u8 lost;
+  u16 *changed = changed_map;
   static u32 cells[16];             /* of the columns from lo on, those that changed */
   u16 rows = 0;
   s16 d = (sx - l->sx) & 511, c0, c1, c;
@@ -440,7 +470,11 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   l->y = (sy + FIRST) & 255;
   if (d) l->left = d < 0;
   if (d > 100 || d < -100) redraw = 1;
+  if (lost && l->bg) redraw = 1;
+  lost = 0;
   if (redraw) {
+    /* the other layer's changes are there already, and this one takes their place: it has to be drawn whole */
+    if (scans[0].now && scans[0].now != l->ram) { scans[0].now = 0; lost = 1; }
     l->part = NO_PART;
     l->x = 512 + (sx & 511);
     l->lo = 0; l->hi = -1;
@@ -448,7 +482,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   c0 = l->x >> 4;
   c1 = c0 + 16;
   if (redraw || (phase & 1) == l->bg) n = diff_map(l->ram, (u8 *)l->shadow, changed, 512, redraw || !(phase & 6));
-  else n = d ? diff_edge(l, l->left ? c0 : c1 - 1, changed) : 0;
+  else { changed = edge; n = d ? diff_edge(l, l->left ? c0 : c1 - 1, changed) : 0; }
   for (k = 0; k < n; k++) {
     u16 i = changed[k] & 511, e;
     if (((i - l->part) & 31) <= 1 || ((i + 1 - l->part) & 31) == 0) l->part = NO_PART;
@@ -757,7 +791,7 @@ static const u32 *pairs_of(u16 kind, u16 colour) {
 /* size: 0-3 for 8 to 64 pixels. Rows of data, planes interleaved, then the mask in the same
  * form; box is the part that isn't empty. Returns the entry's number */
 typedef struct { u8 y, h, x, w; } box; /* lines, and words */
-static box bob_box[NBOB];
+static box bob_box[NBOB + 1];
 
 static RARE void measure(const u8 *mask, u16 size, u16 bpr, box *r) {
   u16 lines = 8 << size, first = lines, last = 0, y, x, used = 0;
@@ -937,32 +971,33 @@ static __attribute__((noinline)) void hard_sprite(u16 code, u16 size, u16 flip, 
  * the last picture had too, and leaves the rest to slow_sprite() */
 struct quick {
   struct seen *seen; u8 **ptr; const box *boxes; const u16 *lines; u8 *to;
-  const u8 *hard_first, *hard_last;     /* the entries that may be hardware sprites */
   s16 top; u16 fine, down, ring, half[4], bytes[4];
   rect *rects; u16 *nrects; s16 bottom;
 };
 extern void blit_sprites(const struct quick *q, const u8 **list, u32 n);
 static u16 hard[4], nhard;
 
-void slow_sprite(const u8 *s) {
+/* finds the bob of an entry that changed; 0 if it is out of sight */
+u16 find_bob(const u8 *s) {
   u16 i = (s - SPRITE_RAM) >> 3, k, size = s[2] & 3, code;
-  s16 y = s[4] - ((s[3] & 0x20) << 3);
-  if (y >= FIRST + LINES) return;
-  for (k = 0; k < nhard; k++) if (hard[k] == i) return;
-  if (seen_bobs.key[i] != *(const u32 *)s) {
-    code = ((s[0] & 0xf0) << 4 | s[1]) & ~((1 << size * 2) - 1);
-    k = bob(K_SPR, code, size, s[3] & 15, s[0] & 3);
-    seen_bobs.key[i] = *(const u32 *)s;
-    seen_bobs.bob[i] = k * 4;
-  }
-  draw_bob(seen_bobs.bob[i] >> 2, size, s[5] - ((s[3] & 0x10) << 4), y);
+  if (s[4] - ((s[3] & 0x20) << 3) >= FIRST + LINES) return 0;
+  code = ((s[0] & 0xf0) << 4 | s[1]) & ~((1 << size * 2) - 1);
+  for (k = 0; k < nhard && hard[k] != i; k++) ;
+  k = k < nhard ? NBOB : bob(K_SPR, code, size, s[3] & 15, s[0] & 3);
+  seen_bobs.key[i] = *(const u32 *)s;
+  seen_bobs.bob[i] = k * 4;
+  return 1;
+}
+/* one with a known bob that isn't all in sight, or runs over the end of the ring */
+void slow_sprite(const u8 *s) {
+  draw_bob(seen_bobs.bob[(s - SPRITE_RAM) >> 3] >> 2, s[2] & 3, s[5] - ((s[3] & 0x10) << 4), s[4] - ((s[3] & 0x20) << 3));
 }
 
 static __attribute__((noinline)) void sprites(void) {
   static const u8 *list[SLOTS];
   u16 load = 0, i, k, n;
   const u8 *s;
-  nhard = 0;
+  while (nhard) seen_bobs.key[hard[--nhard]] = 0;
   pairs = 0;
   /* the body first, then the shield: entries 56, 50, 49, 48 */
   if (!text_hides) for (i = 0; i < 4; i++) {
@@ -975,6 +1010,8 @@ static __attribute__((noinline)) void sprites(void) {
   }
   for (i = 0; i < nhard; i++) {
     s = SPRITE_RAM + hard[i] * 8;
+    seen_bobs.key[hard[i]] = *(const u32 *)s; /* nothing for the blitter: the box after the last one is empty */
+    seen_bobs.bob[hard[i]] = NBOB * 4;
     hard_sprite((s[0] & 0xf0) << 4 | s[1], s[2] & 3, s[0] & 3, s[5] - ((s[3] & 0x10) << 4), s[4]);
   }
   while (pairs < 4) {
@@ -983,7 +1020,7 @@ static __attribute__((noinline)) void sprites(void) {
     pairs++;
   }
   {
-    struct quick q = {&seen_bobs, bob_ptr, bob_box, line_off, fg.buf[back], SPRITE_RAM + 48 * 8, SPRITE_RAM + 56 * 8,
+    struct quick q = {&seen_bobs, bob_ptr, bob_box, line_off, fg.buf[back],
                       FIRST + curtain, (u16)fg.x & 15, fg.y - FIRST, ring_x + 2, {48, 96, 384, 1536}, {2, 2, 4, 8},
                       dirty[back], &ndirty[back], FIRST + LINES};
     n = sprite_list(SPRITE_RAM + SLOTS * 8, SLOTS, list);
@@ -1013,44 +1050,61 @@ static RARE void mark_hud(const u8 *s, s16 more) {
   }
 }
 
+/* characters of the HUD as they are drawn, 32 bytes each: the clock changes in every picture */
+#define GLYPHS 64
+static u8 *glyphs;
+static u16 glyph_key[GLYPHS];    /* code and colour, and bit 15 */
+
 static __attribute__((noinline)) void draw_hud_cell(u16 r, u16 c) {
 #ifdef SHOW_RATE
   if (r < 3) return;
 #endif
   u16 row = r < 3 ? r + 2 : r + 25, i = row * 32 + c, y, x, k;
   u8 at = TEXT_RAM[i + 0x400], *d = hud + r * 8 * 128 + c;
-  const u8 *s = GFX_CHAR + (u32)(TEXT_RAM[i] | (at & 3) << 8) * 32;
-  const u32 *t = colours(K_HUD, at >> 4);
+  u16 code = TEXT_RAM[i] | (at & 3) << 8;
+  const u8 *s = GFX_CHAR + (u32)code * 32;
+  const u32 *t;
   u32 px[8][8];
   if (!hud_cover[r][c]) {
-    for (y = 0; y < 8; y++, s += 4, d += 128) {
-      u32 v = eight(s, t);
-      d[0] = v >> 24; d[32] = v >> 16; d[64] = v >> 8; d[96] = v;
+    u16 h = code & (GLYPHS - 1), key = 0x8000 | (at >> 4) << 10 | code;
+    const u8 *g = glyphs + h * 32;
+    if (glyph_key[h] != key) {
+      u32 *to = (u32 *)g;
+      glyph_key[h] = key;
+      t = colours(K_HUD, at >> 4);
+      for (y = 8; y; y--, s += 4) *to++ = eight(s, t);
     }
+    for (y = 8; y; y--, d += 128) { d[0] = *g++; d[32] = *g++; d[64] = *g++; d[96] = *g++; }
     return;
   }
+  t = colours(K_HUD, at >> 4);
   for (y = 0; y < 8; y++)
     for (x = 0; x < 8; x += 2) { u8 b = *s++; px[y][x] = t[b >> 4]; px[y][x + 1] = t[b & 15]; if (b >> 4) px[y][x] |= 0x80; if (b & 15) px[y][x + 1] |= 0x80; }
   for (k = 0; k < 27; k++) { /* sprites under or over it: the first one wins */
     const u8 *q = hud_list[26 - k];
     u16 size = q[2] & 3, h = 8 << size;
-    s16 dx = c * 8 - (q[5] - ((q[3] & 0x10) << 4)), dy = row * 8 - q[4];
+    s16 dx = c * 8 - (q[5] - ((q[3] & 0x10) << 4)), dy = row * 8 - q[4], x0, x1, y1;
     const u32 *own;
-    u16 code;
     if (!(q[0] & 4) || dx <= -8 || dy <= -8 || dx >= (s16)h || dy >= (s16)h) continue;
     code = ((q[0] & 0xf0) << 4 | q[1]) & ~((1 << size * 2) - 1);
     own = colours(K_HUDSPR, q[3] & 15);
-    for (y = 0; y < 8; y++)
-      for (x = 0; x < 8; x++) {
-        s16 u = dx + x, v = dy + y;
+    x0 = dx < 0 ? -dx : 0; x1 = (s16)h - dx < 8 ? (s16)h - dx : 8;
+    y1 = (s16)h - dy < 8 ? (s16)h - dy : 8;
+    for (y = dy < 0 ? -dy : 0; y < y1; y++) {
+      u16 v = dy + y, u = dx + x0, last = 0xffff;
+      u32 *to = &px[y][x0];
+      const u8 *line = 0;
+      if (q[0] & 2) v = h - 1 - v;
+      if (q[0] & 1) u = h - 1 - u;
+      for (x = x0; x < x1; x++, to++) {
         u8 b;
-        if (u < 0 || v < 0 || u >= (s16)h || v >= (s16)h) continue;
-        if (q[0] & 1) u = h - 1 - u;
-        if (q[0] & 2) v = h - 1 - v;
-        b = tile8(K_SPR, (code + part(u >> 3, v >> 3)) & 4095)[(v & 7) * 4 + ((u & 7) >> 1)];
+        if (u >> 3 != last) { last = u >> 3; line = tile8(K_SPR, (code + part(last, v >> 3)) & 4095) + (v & 7) * 4; }
+        b = line[(u & 7) >> 1];
         b = u & 1 ? b & 15 : b >> 4;
-        if (b && (q[3] < 0x40 || !(px[y][x] & 0x80))) px[y][x] = own[b] | (px[y][x] & 0x80);
+        if (b && (q[3] < 0x40 || !(*to & 0x80))) *to = own[b] | (*to & 0x80);
+        if (q[0] & 1) u--; else u++;
       }
+    }
   }
   for (y = 0; y < 8; y++) {
     u32 v = 0;
@@ -1072,6 +1126,7 @@ static void pend_cell(u16 i) {
 }
 
 static u32 strip_cells[28], strip_new[28]; /* a bit for each cell with something in it, and to be converted */
+static u32 strip_rows;           /* those that may have any */
 
 /* cell i changed: the list of those with something in them follows */
 static RARE void follow_cell(u16 i) {
@@ -1079,7 +1134,7 @@ static RARE void follow_cell(u16 i) {
   if (!(i & 31) || (i & 31) == 31) return;
   strip_new[i >> 5] |= 1UL << (i & 31);
   if (char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8]) strip_cells[i >> 5] &= ~(1UL << (i & 31));
-  else strip_cells[i >> 5] |= 1UL << (i & 31);
+  else { strip_cells[i >> 5] |= 1UL << (i & 31); strip_rows |= 1UL << (i >> 5); }
   for (k = 0; k < noverlay && overlay[k] != i; k++) ;
   if (char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8]) {
     if (k < noverlay) overlay[k] = overlay[--noverlay];
@@ -1107,7 +1162,7 @@ static void find_curtain(void) {
 
 /* marks what changed in the text memory */
 static void scan_text(u16 all) {
-  static u16 changed[1024];
+  u16 *const changed = changed_text;
   u16 k, n = diff_map(TEXT_RAM, (u8 *)text_shadow, changed, 1024, all);
   for (k = 0; k < n; k++) {
     u16 at = changed[k] & 1023, row = at >> 5;
@@ -1130,10 +1185,12 @@ static RARE void draw_char(u16 i) {
 #define STRIP (32 * 24)
 static void draw_strips(void) {
   u16 r, c, k;
-  for (r = 5 + (curtain >> 3); r < 5 + (foot >> 3); r++) {
+  u32 rows;
+  r = 5 + (curtain >> 3);
+  for (rows = strip_rows >> r; rows && r < 5 + (foot >> 3); r++, rows >>= 1) if (rows & 1) {
     u32 cells = strip_cells[r], todo = strip_new[r];
     u8 *m;
-    if (!cells) continue;
+    if (!cells) { strip_rows &= ~(1UL << r); continue; }
     if (!strip[r]) {
       bob_room(2 * STRIP);
       strip[r] = bob_pool;
@@ -1231,12 +1288,13 @@ static void text(u16 redraw) {
       for (c = 1, i = r << 5 | 1; c < 31; c++, i++)
         if (!char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8]) { overlay[noverlay++] = i; cells |= 1UL << c; }
       strip_cells[r] = cells;
+      if (cells) strip_rows |= 1UL << r;
       strip_new[r] = 0xffffffff;
     }
     overlay_rows = 0;
   }
   if (still) draw_pending();
-  else if (!text_hides) draw_strips();
+  else if (!text_hides && noverlay) draw_strips();
 }
 
 static RARE u16 any_bobs(void) {
@@ -1526,9 +1584,9 @@ static RARE void follow_fade(s16 want) {
 /* The game loads some colours when a round starts. Returns
  * bit 0 if the foreground's changed, bit 1 the background's, and marks the tables. */
 static RARE u16 follow_palette(void) {
-  static u16 changed[512];
+  u16 *const changed = changed_map;     /* free until the maps are compared */
   const u8 *p = PALETTE_RAM + 0x400;
-  u16 n = diff_words(p, (u8 *)pal_shadow, changed, 256), k, r = 0, i;
+  u16 n = diff_words(p, (u8 *)pal_shadow, changed, 256, p), k, r = 0, i;
   u16 c = PALETTE_RAM[0x201] << 4 | (PALETTE_RAM[0x200] & 15);
   if (!fade_in && c != pal0[0x100]) {               /* what shows where the background is empty */
     pal0[0x100] = c;
@@ -1656,6 +1714,11 @@ static void draw(void) {
   if (fade_in != HIDDEN && (redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
   was_hidden = fade_in == HIDDEN;
   if (!playing || fade_in) follow_text_palette();
+  if (!first && !redraw) {              /* as update_layer() and text() will ask for */
+    layer *l = phase & 1 ? &bg : &fg;
+    start_scan(scans, l->ram, (u8 *)l->shadow, changed_map, 512);
+    if (phase & 1) start_scan(scans + 1, TEXT_RAM, (u8 *)text_shadow, changed_text, 1024);
+  }
   restore_all();
   late_tiles();
   wait_blit();
@@ -1686,8 +1749,8 @@ static void draw(void) {
   if (first) return;
   draw_part(&fg, 6);
   draw_part(&bg, 4);
-  /* more in the time that is left */
-  do {
+  /* more in the time that is left; when there is none only in every other picture */
+  if (phase & 1 || spare()) do {
     seen = converted;
     prepare(&fg, 1);
     prepare(&bg, 1);
@@ -1762,6 +1825,7 @@ __attribute__((optimize("Os"))) int main(void) {
   fg.nbuf = 3; bg.nbuf = 1; bg.bg = 1;
   fg.ram = FG_RAM; bg.ram = BG_RAM;
   hud = m; m += 40 * 128;
+  glyphs = m; m += GLYPHS * 32;
   for (i = 0; i < 2; i++) {
     spr_data[i] = (u16 *)m; m += 4 * SPR_WORDS * 2;
   }
