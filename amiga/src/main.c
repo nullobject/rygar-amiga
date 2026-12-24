@@ -77,7 +77,7 @@ static u16 phase;                /* counts pictures: not all memory is looked at
 static u32 text_shadow[512];     /* the text memory as drawn */
 static u8 char_blank[1024];
 static u16 overlay[736], noverlay;
-static u8 overlay_new;
+static u32 overlay_rows;         /* rows of text to look through again */
 
 #define HW volatile u16 *hw = (volatile u16 *)0xdff000
 #define HR(o) hw[(o) >> 1]
@@ -502,6 +502,7 @@ extern u8 text_end[];            /* free memory after the program */
 static u8 *sun_buf[2], *sun_image, *sun_mask;
 static s16 sun_at[2], sun_y;     /* the first of the columns with the sun in each buffer */
 static u8 sun_on, sun_drawn;
+static u8 sun_made;              /* sun_image is right for the colours and sun_y */
 static s16 sun_x[2];
 static const u8 *tile8(u16 kind, u16 code);
 static u16 part(u16 x, u16 y);
@@ -541,39 +542,13 @@ static void draw_sun(void) {
   const u8 *s = SPRITE_RAM, *clean = bg.buf[0];
   u8 *to = sun_buf[back];
   u16 on = sunny && (s[0] & 4) && s[3] >> 6 == 3 && s[4] == FIRST, shift, k, n, lines, start, soff, off[3];
-  u8 *m;
+  u8 *m, seen = 0;
   s16 c, c0 = bg.x >> 4, at = ((bg.x + SUN_X) >> 4) - 1, was = sun_at[back];
-  if (on && (!sun_on || sun_y != bg.y)) { sun_y = bg.y; make_sun(); sun_stale = 1; }
-  sun_on = on;
+  if (on && (!sun_made || sun_y != bg.y)) { sun_y = bg.y; make_sun(); sun_stale = 1; }
+  sun_on = sun_made = on;
   if (!on) return;
   if (sun_stale) { sun_stale = 0; sun_hi[0] = sun_hi[1] = -1; sun_lo[0] = sun_lo[1] = 0; }
   if (sun_hi[back] >= 0 && sun_x[back] == bg.x) return;
-  sun_x[back] = bg.x;
-  sun_drawn = 1;
-  /* columns that came into view, and those with the last sun that this one does not cover */
-  for (c = c0; c <= c0 + 16; c++) {
-    u16 from, rows = SUN_LINES * 3;
-    if (c >= sun_lo[back] && c <= sun_hi[back] && (c < was || c >= was + SUN_WORDS || (c >= at && c < at + SUN_WORDS))) continue;
-    from = wrap((u32)line_off[bg.y & 255] + c * 2);
-    k = (u16)(c * 2) % (u16)SUN_RING;
-    while (rows) {
-      n = (u16)(RING - from + ROW - 1) / (u16)ROW;
-      if (n > rows) n = rows;
-      start = (u16)(SUN_RING - k + ROW - 1) / (u16)ROW;
-      if (n > start) n = start;
-      WAIT_BLIT();
-      HP(0x40) = 0x09f00000UL;
-      HP(0x44) = 0xffffffffUL;
-      HR(0x64) = HR(0x66) = ROW - 2;
-      HP(0x50) = (u32)(clean + from);
-      HP(0x54) = (u32)(to + k);
-      HR(0x58) = n << 6 | 1;
-      rows -= n;
-      from += n * ROW; if (from >= RING) from -= RING;
-      k += n * ROW; if (k >= SUN_RING) k -= SUN_RING;
-    }
-  }
-  sun_lo[back] = c0; sun_hi[back] = c0 + 16; sun_at[back] = at;
 
   /* where the background is empty: all three planes set */
   shift = ((u16)bg.x + SUN_X) & 15;
@@ -595,7 +570,38 @@ static void draw_sun(void) {
     HR(0x58) = n << 6 | SUN_WORDS;
     m += n * (SUN_WORDS * 2);
     for (k = 0; k < 3; k++) { off[k] += n * LINE; if (off[k] >= RING) off[k] -= RING; }
+    WAIT_BLIT();
+    seen |= !(HR(2) & 0x2000);          /* the blitter wrote something else than zeros */
   }
+  /* nowhere: scenery hides all of it, and the background itself can be shown */
+  if (!seen) { sun_on = 0; return; }
+  sun_x[back] = bg.x;
+  sun_drawn = 1;
+  /* columns that came into view, and those with the last sun that this one does not cover */
+  for (c = c0; c <= c0 + 16; c++) {
+    u16 from, left, rows = SUN_LINES * 3;
+    if (c >= sun_lo[back] && c <= sun_hi[back] && (c < was || c >= was + SUN_WORDS || (c >= at && c < at + SUN_WORDS))) continue;
+    from = wrap((u32)line_off[bg.y & 255] + c * 2);
+    k = (u16)(c * 2) % (u16)SUN_RING;
+    while (rows) {
+      n = (u16)(RING - from + ROW - 1) / (u16)ROW;
+      if (n > rows) n = rows;
+      left = (u16)(SUN_RING - k + ROW - 1) / (u16)ROW;
+      if (n > left) n = left;
+      WAIT_BLIT();
+      HP(0x40) = 0x09f00000UL;
+      HP(0x44) = 0xffffffffUL;
+      HR(0x64) = HR(0x66) = ROW - 2;
+      HP(0x50) = (u32)(clean + from);
+      HP(0x54) = (u32)(to + k);
+      HR(0x58) = n << 6 | 1;
+      rows -= n;
+      from += n * ROW; if (from >= RING) from -= RING;
+      k += n * ROW; if (k >= SUN_RING) k -= SUN_RING;
+    }
+  }
+  sun_lo[back] = c0; sun_hi[back] = c0 + 16; sun_at[back] = at;
+
   /* each plane: the sun there, the background elsewhere */
   soff = (u16)(at * 2) % (u16)SUN_RING;
   for (k = 0; k < 3; k++) {
@@ -1013,7 +1019,7 @@ static void scan_text(u16 all) {
     s16 h = hud_row(row);
     if (h >= 0) hud_dirty[h][at & 31] = hud_dirty[h][(at & 31) + 1] = 1;
     else if (row >= 5 && row < 28) {
-      if (n > 60) overlay_new = 1;
+      if (n > 12) overlay_rows |= 1UL << row;
       else follow_cell(at), follow_cell(at | 1);
       if (still) pend_cell(at), pend_cell(at | 1);
     }
@@ -1122,11 +1128,17 @@ static void text(u16 redraw) {
       if (hud_dirty[r][c] && (redraw || n < 6)) { hud_dirty[r][c] = 0; draw_hud_cell(r, c); n++; }
   }
   /* its first and last column only hold black bars over the edges: the window is narrower */
-  if (overlay_new) {
-    overlay_new = noverlay = 0;
-    for (i = 0; i < 28; i++) { strip_cells[i] = 0; strip_new[i] = 0xffffffff; }
-    for (i = 5 * 32; i < 28 * 32; i++)
-      if (!char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8] && (i & 31) && (i & 31) != 31) { overlay[noverlay++] = i; strip_cells[i >> 5] |= 1UL << (i & 31); }
+  if (overlay_rows) {
+    for (i = n = 0; i < noverlay; i++) if (!(overlay_rows >> (overlay[i] >> 5) & 1)) overlay[n++] = overlay[i];
+    noverlay = n;
+    for (r = 5; r < 28; r++) if (overlay_rows >> r & 1) {
+      u32 cells = 0;
+      for (c = 1, i = r << 5 | 1; c < 31; c++, i++)
+        if (!char_blank[TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8]) { overlay[noverlay++] = i; cells |= 1UL << c; }
+      strip_cells[r] = cells;
+      strip_new[r] = 0xffffffff;
+    }
+    overlay_rows = 0;
   }
   if (still) draw_pending();
   else if (!text_hides) draw_strips();
@@ -1451,7 +1463,7 @@ static void draw(void) {
   if (want != set && (!fading || set < 0)) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) {
     flush_tiles();
-    if (playing && recolour == 2) { bg.part = NO_PART; again = bg.lo; again_end = bg.hi; recolour = sun_on = 0; }
+    if (playing && recolour == 2) { bg.part = NO_PART; again = bg.lo; again_end = bg.hi; recolour = sun_made = 0; }
   }
   if (redraw || recolour) again_end = again - 1;
   /* drawing everything takes a while: black out the picture on the screen */
@@ -1465,7 +1477,7 @@ static void draw(void) {
   update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
   recolour_some();
   if (bg_drawn) { bg_drawn = 0; wait_blit(); repeat_start(bg.buf[0], RING); }
-  if (redraw || recolour) sun_on = 0;
+  if (redraw || recolour) sun_made = 0;
   draw_sun();
   LAP();
   ring_x = wrap((u32)((fg.x >> 4) - 1) * 2);
@@ -1517,6 +1529,23 @@ static void inputs(u16 ticks) {
   coin = coin > ticks ? coin - ticks : 0;
   start = start > ticks ? start - ticks : 0;
 }
+
+#ifdef TEST_ROUND
+/* a disk to test a later round with: round 1 goes on to TEST_ROUND (0 is the first; TEST_FG and
+ * TEST_BG are where its maps are, streams() in fuzz68k.py), and nothing hurts */
+static void test_round(void) {
+  static u16 steps;
+  if (!(*Z80(0xc029) & 1)) { steps = 0; return; }
+  *Z80(0xc0a0) = 5;
+  if (steps < 400) { steps++; return; }
+  *Z80(0xc0ee) = 4;
+  if (steps++ == 400) {
+    *Z80(0xc104) = TEST_ROUND - 1;
+    *Z80(0xc107) = TEST_FG & 255; *Z80(0xc108) = TEST_FG >> 8;
+    *Z80(0xc137) = TEST_BG & 255; *Z80(0xc138) = TEST_BG >> 8;
+  }
+}
+#endif
 
 __attribute__((optimize("Os"))) int main(void) {
   u8 *m = (u8 *)WORK;
@@ -1576,6 +1605,9 @@ __attribute__((optimize("Os"))) int main(void) {
     stepped = vblanks;
     inputs(due);
     LAP();
+#ifdef TEST_ROUND
+    test_round();
+#endif
     while (due--) { no_sprites = due; game_tick_c(); }
     LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */

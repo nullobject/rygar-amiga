@@ -29,6 +29,7 @@ class Sim:
         self.mem, self.cpu = self.m.mem, self.m.cpu
         self.reg = collections.defaultdict(int)
         self.cycles, self.pictures, self.on_picture, self.blits = 0, 0, None, []
+        self.zero = False                       # the last blit wrote only zeros
         self.at, self.busy = 0, 0              # cycles into the frame, memory cycles the blitter still needs
         self.joy, self.fire, self.button2 = 0, False, False
         r = lambda a: self.read(a & 0x1fe)
@@ -51,7 +52,7 @@ class Sim:
     def read(self, r):
         if r == 0x0c: return self.joy
         if r == 0x16: return 0xbfff if self.button2 else 0xffff
-        if r == 2: return 0x4000 if self.busy > 0 else 0
+        if r == 2: return (0x4000 if self.busy > 0 else 0) | (0x2000 if self.zero else 0)
         line = int(self.at) // LINE
         if r == 4: return line >> 8
         if r == 6: return (line & 255) << 8
@@ -88,6 +89,7 @@ class Sim:
         for i in range(8):
             if con >> i & 1: D |= (A if i & 4 else ~A) & (B if i & 2 else ~B) & (C if i & 1 else ~C)
         a = rows(self.ptr(0x54), g[0x66]); D = (D & 0xffff).astype('>u2')
+        self.zero = not D.any()
         for y in range(h): self.mem.w_block(int(a[y, 0]), D[y].tobytes())
 
     def picture(self, cop=None):
