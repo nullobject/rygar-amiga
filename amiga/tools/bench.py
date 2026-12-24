@@ -3,11 +3,19 @@
 its speed (see main.c), runs it in fs-uae without a window and reads the times it sends to the serial port.
 The rounds run at the same time, each in its own copy of this folder.
 
-usage: bench.py out.txt [--seconds N] [--compare old.txt] [round ...]
+usage: bench.py out.txt [--seconds N] [--compare old.txt] [--pictures] [round ...]
 
-Rounds count from 0. out.txt gets a line for each picture: round, picture, raster lines for the game, raster lines for the
-drawing, sprites, sum of the arcade's work memory. With --compare only pictures with the same sums count.
-25 pictures a second is 626 lines a picture. The emulator runs as fast as it can, which does not change the times. Needs socat.
+Rounds count from 0. out.txt gets a line for each picture: round, picture, raster lines for the game, raster lines
+for the drawing, sprites, a sum of the sprite list, lines for each part of the drawing, frames it stayed on the
+screen, a sum of the picture. With --compare the same is printed for old.txt, and only pictures with the same
+sprites in both count.
+
+With --pictures the program makes a sum of all that each picture shows, and of the game's work memory, instead of
+the times: that takes several frames a picture, so play for some 240 seconds to get to the crowds. With --compare
+it then says how many pictures are the same as in old.txt, which was made the same way.
+
+25 pictures a second is 626 lines a picture. The emulator runs as fast as it can, which does not change the times.
+Needs socat.
 """
 import collections, os, shutil, subprocess, sys, tempfile, threading
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,13 +26,13 @@ KICK13 = os.environ.get('KICK13', os.path.expanduser('~/Documents/FS-UAE/Kicksta
 CROWD = 20                                      # sprites
 
 
-def play(r, at, tmp, seconds):
+def play(r, at, tmp, seconds, bench='-DBENCH'):
     d = '%s/%d' % (tmp, r)
     os.makedirs(d)
     for x in ('roms', 'tools', 'out', 'build'): os.symlink(TOP + '/' + x, d + '/' + x)
     a = d + '/amiga'
     shutil.copytree(AMIGA, a, symlinks=True)    # keeps the times, so that only main.c and start.s are compiled again
-    defs = '-DBENCH' + ('' if not r else ' -DTEST_ROUND=%d -DTEST_FG=%d -DTEST_BG=%d' % (r, *at))
+    defs = bench + ('' if not r else ' -DTEST_ROUND=%d -DTEST_FG=%d -DTEST_BG=%d' % (r, *at))
     subprocess.run(['make', 'adf', 'DEFS=' + defs], cwd=a, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cat = subprocess.Popen(['socat', '-u', 'pty,raw,echo=0,link=%s/ser,wait-slave' % d, 'OPEN:%s/ser.txt,creat,trunc' % d])
     try:
@@ -36,9 +44,13 @@ def play(r, at, tmp, seconds):
     finally: cat.terminate(); cat.wait()
     out = []
     for l in open(d + '/ser.txt', errors='replace').read().split('\n')[:-1]:
-        if len(l) != 16: raise SystemExit('round %d: bad line %r' % (r, l))
-        out.append(tuple(int(l[i:i + 4], 16) for i in (0, 4, 8, 12)))
-    return out
+        if len(l) != 44: raise SystemExit('round %d: bad line %r' % (r, l))
+        out.append([int(l[i:i + 4], 16) for i in range(0, 44, 4)])
+    # the frames a picture was worked on, from when the one before it went up to when it did
+    for x, y in zip(out, out[1:]): x[9] = (y[9] - x[9]) & 0xffff
+    for i in range(0, len(out), 64):    # the lines are sent after every 64th picture, which takes several frames
+        for x in out[max(i - 2, 0):i + 2]: x[9] = 0
+    return [tuple(x) for x in out[:-1]]
 
 
 def load(name):
@@ -49,12 +61,20 @@ def load(name):
     return out
 
 
+def frames(f):
+    if not f: return 'no frames counted'
+    return '%.1f pictures a second, frames a picture: ' % (50 * len(f) / sum(f)) + ', '.join(
+        '%d: %d%%' % (k, round(100 * v / len(f))) for k, v in sorted(collections.Counter(min(x, 5) for x in f).items()))
+
+
 def show(name, rows):
     n = max(1, len(rows))
     t = sorted(g + d for g, d, *_ in rows)
     if t: print('%-26s %5d pictures: game %4d, drawing %4d, both %4d lines, slowest tenth %4d; %3d%% in time' % (
         name, n, sum(x[0] for x in rows) // n, sum(x[1] for x in rows) // n, sum(t) // n, sum(t[-(n // 10 or 1):]) // (n // 10 or 1),
         100 * sum(x <= 626 for x in t) // n))
+    if t and len(rows[0]) > 4: print(' ' * 27 + 'drawing: ' + ', '.join('%s %d' % (k, sum(x[4 + i] for x in rows) // n) for i, k in enumerate(
+        ('restoring', 'layers', 'sprites', 'text', 'the rest'))) + '; ' + frames([x[9] for x in rows if x[9]]))
 
 
 def main():
@@ -63,12 +83,14 @@ def main():
         if k not in a: return v
         i = a.index(k); v = a[i + 1]; del a[i:i + 2]; return v
     seconds, old = int(opt('--seconds', 45)), opt('--compare', None)
+    pictures = '--pictures' in a
+    if pictures: a.remove('--pictures')
     rounds = [int(x) for x in a[1:]] or [0, 4, 8, 13, 17, 22]
     at = fuzz68k.streams(rygar_emu.load_roms(TOP + '/roms')['banked'])
     got, errors = {}, []
     with tempfile.TemporaryDirectory() as tmp:
         def one(r):
-            try: got[r] = play(r, at[r], tmp, seconds)
+            try: got[r] = play(r, at[r], tmp, seconds, '-DBENCH=2' if pictures else '-DBENCH')
             except BaseException as e: errors.append('round %d: %s' % (r, e))
         ts = [threading.Thread(target=one, args=(r,)) for r in rounds]
         for t in ts: t.start()
@@ -76,8 +98,16 @@ def main():
     if errors: sys.exit('\n'.join(errors))
     with open(a[0], 'w') as f:
         for r in rounds:
-            for i, v in enumerate(got[r]): f.write('%d %d %d %d %d %d\n' % (r, i, *v))
+            for i, v in enumerate(got[r]): f.write('%d %d %s\n' % (r, i, ' '.join(map(str, v))))
     busy = lambda rows: [x for x in rows if x[2] >= CROWD]
+    if pictures:
+        if not old: return
+        was = load(old)
+        for r in rounds:
+            pairs = [(i, x, y) for i, (x, y) in enumerate(zip(was[r], got[r]))]
+            bad = [i for i, x, y in pairs if x[2:4] != y[2:4] or x[10] != y[10]]
+            print('round %d: %d of %d pictures the same%s' % (r, len(pairs) - len(bad), len(pairs), bad and ', not ' + ' '.join(map(str, bad[:12])) or ''))
+        return
     if not old:
         for r in rounds: show('round %d, 20 or more' % r, busy(got[r]))
         show('all, 20 or more', [x for r in rounds for x in busy(got[r])])
@@ -87,7 +117,7 @@ def main():
     for r in rounds:
         n = 0
         for x, y in zip(was[r], got[r]):
-            if x[2:] != y[2:]: break
+            if x[2:4] != y[2:4]: break
             n += 1
         print('round %d: the same play for %d of %d pictures' % (r, n, min(len(was[r]), len(got[r]))))
         A += was[r][:n]; B += got[r][:n]

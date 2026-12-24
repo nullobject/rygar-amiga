@@ -303,9 +303,11 @@ _blit_sprites:
 	or.w	d2,d3
 	move.w	d4,d5
 	or.w	#$0fca,d5
+	move.w	#$8400,$96(a6)			; the blitter first, while there is nothing else to do: see WAIT_BLIT in main.c
 	tst.w	2(a6)
 .wait:	btst	#6,2(a6)
 	bne.s	.wait
+	move.w	#$0400,$96(a6)
 	move.w	d5,$40(a6)
 	move.w	d4,$42(a6)
 	move.l	d6,$44(a6)
