@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Makes C of palettes.py's output, with equal rows only once: packpal.py palettes.bin > palettes.c"""
+"""Makes C of palettes.py's output, with rows that are as good as equal only once in a set: packpal.py palettes.bin > palettes.c"""
 import sys
 b = open(sys.argv[1], 'rb').read()
 w = [b[i] << 8 | b[i + 1] for i in range(0, len(b), 2)]
 SETS, SET = 30, 7 + 16 * 7 + 16 * 8
-rows, index, bobs = {7: [], 8: []}, [], []
+def apart(a, b): return sum(abs((x >> i & 15) - (y >> i & 15)) for x, y in zip(a, b) for i in (0, 4, 8))
+
+
+rows, index, bobs = [], [], []
 for n in range(SETS):
     s = w[n * SET:][:SET]
     bobs += s[:7]
-    for size, first in ((7, 7), (8, 7 + 16 * 7)):
-        for k in range(16):
-            r = s[first + k * size:][:size]
-            if r not in rows[size]: rows[size].append(r)
-            index.append(rows[size].index(r))
+    own = []                            # the set's rows. An index with bit 7 is the row's first use
+    for k in range(32):
+        r = s[7 + k * 7:][:7] if k < 16 else s[7 + 16 * 7 + (k - 16) * 8:][1:8]  # without its black
+        same = [i for i, q in enumerate(own) if apart(q, r) <= 1]
+        index.append(same[0] if same else len(own) | 0x80)
+        if not same: own.append(r)
+    rows += own
 put = lambda name, v: print('const unsigned short %s[] = {%s};' % (name, ','.join(map(str, v))))
 put('set_bob', bobs)
-put('set_rows', index)
-put('rows_fg', sum(rows[7], []))
-put('rows_bg', sum(rows[8], []))
+print('const unsigned char set_rows[] = {%s};' % ','.join(map(str, index)))
+put('rows', sum(rows, []))
 put('hud_pens', w[SETS * SET:])

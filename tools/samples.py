@@ -4,6 +4,9 @@
 usage: samples.py romdir [first [step]]      -> out/samples/rNN.pkl, NN 0-26, 27 for the screens
 28 for the demo, which plays round 1 at sunset, and 29 for the story after the start button
 
+       samples.py romdir temples [round...]    -> out/samples/tNN.pkl, the temple after
+round NN: the states until it fills the screen, and those after that, in the next round's colours
+
 Walks right through each round, invincible, with some fire and jumping.
 """
 import os, pickle, random, sys
@@ -57,7 +60,65 @@ def story(e):
     return not e.peek(0xc029) & 1 and e.ram[0x1c00:0x1e00].any() and not e.ram[0x1800:0x1a00].any()
 
 
+def near_end(b, n):
+    """for each round, where the page n pages before its end is in the level data's two streams"""
+    out, p, end = [], b[0] | b[1] << 8, b[6] | b[7] << 8
+    bg, k, pages = [], end, []
+    while k < 0x36e:
+        if b[k] >= 0xfe: k += 4 if b[k] == 0xff else 6
+        else: bg.append(k); k += 1
+    while p < end and len(out) < 26:
+        v = b[p]
+        if v in (0xfb, 0xfc): pages.append(p); p += 3 + b[p + 1]
+        elif v == 0xfa:
+            i = max(len(pages) - n & ~1, 0)
+            out.append((pages[i], bg[min(i // 2, len(bg) - 1)]))
+        elif v < 0xf8: pages.append(p)
+        p += 1
+    return out
+
+
+FULL, GONE = 300, 900               # steps after the round's number goes up: the temple fills the
+                                    # screen and the scroll position starts again; it is behind
+
+
+def temple(q, start, r):
+    """plays round r's end: states before and after the temple fills the screen"""
+    e = q.e
+    for n in (6, 4, 8, 2, 10):
+        e.restore(start[0]); q.f = start[1]
+        fg, bg = near_end(e.roms['banked'], n)[r]
+        for a, v in ((0xc104, r), (0xc107, fg & 255), (0xc108, fg >> 8), (0xc137, bg & 255), (0xc138, bg >> 8)): q.poke(a, v)
+        stuck = last = 0
+        up, before, after = None, [], []
+        for t in range(6000):
+            q.poke(0xc0ee, 4); q.poke(0xc0a0, 5)
+            x = e.scroll[0]
+            stuck, last = (0 if x != last else stuck + 1), x
+            k = ['left' if stuck > 240 and stuck % 240 < 50 else 'right']
+            if t % 70 < (28 if stuck < 60 else 34): k.append('jump')
+            if t % 16 < 6: k.append('fire')
+            try: q.step(*k)
+            except RuntimeError: break  # that place in the streams leads nowhere
+            if up is None and e.peek(0xc104) == r + 1: up = t
+            if up is None: continue
+            if t - up > GONE: return before, after
+            if (t - up) % 45 == 30: (before if t - up < FULL else after).append(e.save())
+    return [], []
+
+
+def temples(rom, rounds):
+    q = Player(rom)
+    q.start_game()
+    start, out = (q.e.save(), q.f), os.path.join(rygar_emu.ROOT, 'out', 'samples')
+    for r in rounds:
+        before, after = temple(q, start, r)
+        pickle.dump((before, after), open(out + '/t%02d.pkl' % r, 'wb'))
+        print('temple after round index %d: %d + %d states' % (r, len(before), len(after)), flush=True)
+
+
 def main():
+    if sys.argv[2:3] == ['temples']: return temples(sys.argv[1], [int(x) for x in sys.argv[3:]] or range(26))
     first, step = (int(x) for x in (sys.argv[2:] + ['0', '1'])[:2]) if len(sys.argv) != 3 else (int(sys.argv[2]), 1)
     out = os.path.join(rygar_emu.ROOT, 'out', 'samples')
     os.makedirs(out, exist_ok=True)

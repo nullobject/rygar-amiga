@@ -63,7 +63,7 @@ static u8 whole[2];              /* a screen bitmap has to be made from the clea
 #define SET (7 + 16 * 7 + 16 * 8)
 static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
 static u16 pens[SET];
-extern const u16 set_bob[], set_rows[], rows_fg[], rows_bg[], hud_pens[]; /* see tools/packpal.py */
+extern const u16 set_bob[], rows[], hud_pens[]; extern const u8 set_rows[]; /* see tools/packpal.py */
 #define HUD_PENS hud_pens
 static u32 tab[5][16][16];       /* per kind and colour: pixel -> plane bits, a byte each */
 static u32 tab_bg[16][16][16];
@@ -1559,6 +1559,8 @@ static RARE u16 settled(u16 look) {
 
 static RARE void change_set(s16 n) {
   u16 i, k, *p;
+  const u16 *own = rows;                /* the set's rows come after those of the sets before */
+  const u8 *row = set_rows;
   set = n;
   sunny = n == 28 || (n < 27 && (n & 3) == 3);
   pens_bob = p = pens;
@@ -1566,10 +1568,11 @@ static RARE void change_set(s16 n) {
   pens_fg = pens + 7;
   pens_bg = pens_fg + 16 * 7;
   for (i = 0; i < 7; i++) *p++ = set_bob[n * 7 + i];
+  for (i = n * 32; i; i--) if (*row++ & 0x80) own += 7;
   for (k = 0; k < 32; k++) {
-    u16 size = k < 16 ? 7 : 8;
-    const u16 *q = (k < 16 ? rows_fg : rows_bg) + set_rows[n * 32 + k] * size;
-    for (i = 0; i < size; i++) *p++ = *q++;
+    const u16 *q = own + (*row++ & 0x7f) * 7;
+    if (k > 15) *p++ = 0;
+    for (i = 0; i < 7; i++) *p++ = *q++;
   }
   for (k = 0; k < 3; k++) for (i = 0; i < 16; i++) tab_ok[k][i] = pair_ok[i] = 0;
   for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = tab_fg_ok[k][i] = 0;
@@ -1595,12 +1598,11 @@ static RARE u16 empty(const u8 *layer) {
 /* The number of the round goes up while the last one's scenery is still there. Its colours stay
  * until the game jumps to the new scenery, which is all drawn then anyway */
 static RARE u16 new_scenery(void) {
-  static u16 last, waited;
+  static u16 last;
   u16 x = SCROLL[0] | SCROLL[1] << 8;
   s16 d = x - last;
   last = x;
-  if (d > 100 || d < -100 || ++waited > 600) { waited = 0; return 1; }
-  return 0;
+  return d > 100 || d < -100;
 }
 
 /* Draws the background again in new colours, two columns a picture */
