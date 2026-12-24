@@ -84,7 +84,7 @@ build/%.o: build/%.c $(wildcard src/*.h) build/defs.stamp
 # one source with the game in it: most calls are short ones then
 build/start.o: src/start.s src/rt.s $(GAME) build/defs.stamp
 	@mkdir -p build
-	vasmm68k_mot -quiet -m68000 -nowarn=2047 $(filter -DBENCH,$(DEFS)) -Fhunk -Isrc -I../build -o $@ $<
+	vasmm68k_mot -quiet -m68000 -nowarn=2047 $(filter -DBENCH%,$(DEFS)) -Fhunk -Isrc -I../build -o $@ $<
 
 # rygar.sym: the symbols, for mkadf.py and sim.py
 build/rygar.bin build/rygar.sym &: $(OBJ) src/link.ld

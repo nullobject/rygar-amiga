@@ -91,35 +91,68 @@ static u32 overlay_rows;         /* rows of text to look through again */
 /* one register an assignment: in a = b = c vbcc reads b back, and these are write-only */
 #define HR(o) hw[(o) >> 1]
 #define HP(o) (*(volatile u32 *)(hw + ((o) >> 1)))
-#define WAIT_BLIT() blitter_done()
+/* The blitter has no priority over the processor, which gets the next blit ready while one runs; only while
+ * the processor waits for it, because then it would just be in the way */
+#define NASTY(on) (REG(0x96) = (on) ? 0x8400 : 0x0400)
+#define WAIT_BLIT() do { NASTY(1); blitter_done(); NASTY(0); } while (0)
 #define BACK(a) (back ? (a)[1] : (a)[0]) /* without the multiplication of a[back] */
 #define RECT(a, n) ((rect *)((u8 *)(a) + MULU(n, sizeof(rect))))
 
 #ifdef BENCH
 /* For tools/bench.py: a play that is the same every time, whatever the speed: two steps a picture, keys and
  * random numbers from a formula (see read_r in start.s). The serial port gets a line for each picture: the raster
- * lines that the game and the drawing took, without the waits and the work done ahead in the time left over */
-static u16 bench_game, bench_draw, bench_from;
+ * lines that the game and the drawing took, without the waits and the work done ahead in the time left over, and
+ * those of the drawing's parts: restoring, the layers, the sprites, the text, the rest; and the count of frames.
+ * With -DBENCH=2 sums of the game's memory and of what the picture shows as well, which take so long that the
+ * times mean nothing */
+static u16 bench_game, bench_draw, bench_laps[5], bench_nlaps, bench_picture;
+#if BENCH > 1                           /* no room for both */
+#define BENCH_FROM()
+#define BENCH_TO(x)
+#define LAP()
+#else
+static u16 bench_from, bench_last;
 static u16 now_line(void) {
   u16 v, a, b;
   do { v = vblanks; a = *(volatile u16 *)0xdff004; b = *(volatile u16 *)0xdff006; } while (v != vblanks || a != *(volatile u16 *)0xdff004);
   return v * 313 + ((a & 1) << 8 | b >> 8);
 }
-#define BENCH_FROM() (bench_from = now_line())
+#define BENCH_FROM() (bench_from = bench_last = now_line())
+#define LAP() do { u16 t = now_line(); if (bench_nlaps < 5) bench_laps[bench_nlaps++] = t - bench_last; bench_last = t; } while (0)
 #define BENCH_TO(x) ((x) = now_line() - bench_from)
-static void bench_word(u16 v) {
-  u16 i;
+#endif
+/* sending takes longer than drawing: the lines are kept, and go out together after every 64th picture */
+#define BENCH_KEEP 64
+static u16 *bench_kept, *bench_at;
+static void bench_word(u16 v) { *bench_at++ = v; }
+static RARE void bench_send(void) {
+  const u16 *q;
+  u16 i, k;
   REG(0x32) = 30;                       /* 115200 baud */
-  for (i = 0; i < 4; i++, v <<= 4) { while (!(REG(0x18) & 0x2000)) ; REG(0x30) = 0x100 | "0123456789abcdef"[v >> 12]; }
+  for (q = bench_kept; q < bench_at; ) {
+    for (k = 0; k < 11; k++) {
+      u16 v = *q++;
+      for (i = 0; i < 4; i++, v <<= 4) { while (!(REG(0x18) & 0x2000)) ; REG(0x30) = 0x100 | "0123456789abcdef"[v >> 12]; }
+    }
+    while (!(REG(0x18) & 0x2000)) ;
+    REG(0x30) = 0x100 | 10;
+  }
+  bench_at = bench_kept;
 }
+static u16 flip;
 static void bench_report(void) {
   const u8 *s = SPRITE_RAM;
   u16 i, n = 0, sum = 0;
-  for (i = 0; i < 128; i++, s += 8) if (s[0] & 4) n++;
+  for (i = 0; i < 128; i++, s += 8) if (s[0] & 4) { n++; sum = (u16)(sum << 1 | sum >> 15) + *(const u16 *)(s + 4); }
+#if BENCH > 1
   for (i = 0; i < 0x800; i++) sum = (u16)(sum << 1 | sum >> 15) + Z80(0xc000)[i];
+#endif
   bench_word(bench_game); bench_word(bench_draw); bench_word(n); bench_word(sum);
-  while (!(REG(0x18) & 0x2000)) ;
-  REG(0x30) = 0x100 | 10;
+  for (i = 0; i < 5; i++) { bench_word(i < bench_nlaps ? bench_laps[i] : 0); bench_laps[i] = 0; }
+  bench_nlaps = 0;
+  bench_word(flip);                     /* when the picture before this one went up */
+  bench_word(bench_picture);
+  if (bench_at == bench_kept + BENCH_KEEP * 11) bench_send();
 }
 static void bench_inputs(void) {
   static u16 pictures, r, left;
@@ -139,7 +172,12 @@ static void bench_inputs(void) {
 #define BENCH_TO(x)
 #endif
 
-#ifdef SHOW_RATE
+#if defined(SHOW_RATE) && !defined(BENCH)
+#define LOOP_LAP() LAP()
+#else
+#define LOOP_LAP()
+#endif
+#if defined(SHOW_RATE) && !defined(BENCH)
 /* bars over the HUD: pictures a second, 8 pixels each, then with 2 the raster lines, 4 a pixel, that the
  * parts of the last picture took */
 static u16 times[8], ntimes;
@@ -163,7 +201,7 @@ static void show_times(void) {
 #endif
   ntimes = k = 0;
 }
-#else
+#elif !defined(BENCH)
 #define LAP()
 #endif
 
@@ -269,6 +307,7 @@ static u32 eight_flipped(const u8 *s, const u32 *t) {
 static RARE void flush_tiles(void) {
   u16 i;
   u32 *f = (u32 *)fg.key, *b = (u32 *)bg.key;
+  WAIT_BLIT();                          /* a blit may still read what goes: the processor no longer waits by itself */
   for (i = 512; i; i--) { *f++ = 0xffffffffUL; *b++ = 0xffffffffUL; }
   pool = pool_start;
 }
@@ -445,7 +484,8 @@ static void copy_clean(const rect *r, u16 k, u8 *to) {
       const u8 *a = from + off;
       u8 *d = to + off;
       (void)blitter_busy();
-      while (blitter_busy()) if (left) {
+      while (blitter_busy()) {
+        if (!left) { WAIT_BLIT(); break; } /* nothing to do meanwhile */
         if (differ(p, q))
           s->n += diff_words((const u8 *)p, (u8 *)q, s->list + s->n, 4, s->now);
         p += 4; q += 4;
@@ -806,8 +846,13 @@ static u8 *strip[28];            /* a row of text as one bob, or 0: see draw_str
  * bob: most stay the same from picture to picture */
 static struct seen { u32 key[SLOTS]; u16 bob[SLOTS]; } seen_bobs;
 
+static const u32 *pair_has[2][4]; /* the lines a buffer's pair of hardware sprites holds, and how many */
+static u16 pair_lines[2][4];
+
 static RARE void flush_bobs(void) {
   u16 i;
+  WAIT_BLIT();                          /* as in flush_tiles() */
+  for (i = 0; i < 4; i++) pair_has[0][i] = pair_has[1][i] = 0;
   for (i = 0; i < 28; i++) strip[i] = 0;
   for (i = 0; i < NBOB; i++) bob_key[i] = 0;
   for (i = 0; i < NHARD; i++) hard_key[i] = 0;
@@ -1002,12 +1047,16 @@ static NOINLINE void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
     const u32 *p = hard_strip(code, size, flip, s);
     u16 hx = 0xa0 + x + s * 16, v = y - FIRST + PF_TOP, e = v + lines;
     u32 ctl = (u32)(u16)(v << 8 | (hx >> 1 & 255)) << 16 | (u16)(e << 8) | (v >> 8 & 1) << 2 | (e >> 8 & 1) << 1 | (hx & 1);
-    pairs++;
     *a++ = ctl;
     *b++ = ctl | 0x80;
-    copy_longs(a, p + skip, lines);
-    copy_longs(b, p + skip + h, lines);
-    a[lines] = 0; b[lines] = 0;
+    p += skip;
+    if (BACK(pair_has)[pairs] != p || BACK(pair_lines)[pairs] != lines) { /* often the same as two pictures ago */
+      BACK(pair_has)[pairs] = p; BACK(pair_lines)[pairs] = lines;
+      copy_longs(a, p, lines);
+      copy_longs(b, p + h, lines);
+      a[lines] = 0; b[lines] = 0;
+    }
+    pairs++;
   }
 }
 
@@ -1743,6 +1792,40 @@ static void recolour_some(void) {
   for (n = 0; n < 2 && again <= again_end; n++) draw_column(&bg, again++);
 }
 
+#if BENCH > 1
+static u16 sum_words(u16 sum, const u8 *base, u32 off, u16 ring, u16 n) {
+  for (; n; n--, off += 2) {
+    if (off >= ring) off -= ring;
+    sum = (u16)(sum << 1 | sum >> 15) + *(const u16 *)(base + off);
+  }
+  return sum;
+}
+/* all that the picture just drawn shows: the columns of both playfields that are in view, the sprites, the HUD
+ * and the copper list */
+static void picture_sum(void) {
+  u16 sum = 0, i, y, k;
+  const u16 *c;
+  WAIT_BLIT();                          /* the last sprite may still be on its way */
+  for (i = 0; i < 2; i++) {
+    const layer *l = i ? &bg : &fg;
+    u16 fine = l->x & 15;
+    s16 col = (s16)(l->x >> 4) - !fine;
+    u32 off = wrap((u32)line_off[l->y & 255] + col * 2 + (fine ? 0 : 2));
+    u16 words = fine ? 17 : 16;
+    for (y = 0; y < LINES; y++, off = wrap(off + LINE))
+      for (k = 0; k < 3; k++) {
+        if (i && sun_on && y < SUN_LINES)
+          sum = sum_words(sum, sun_buf[back], MODU(MODU(col * 2 + SUN_RING, SUN_RING) + (fine ? 0 : 2) + y * LINE + k * ROW, SUN_RING), SUN_RING, words);
+        else sum = sum_words(sum, l->buf[i ? 0 : back], wrap(off + k * ROW), RING, words);
+      }
+  }
+  sum = sum_words(sum, (const u8 *)spr_data[back], 0, 0xffff, 4 * SPR_WORDS);
+  sum = sum_words(sum, hud, 0, 0xffff, 20 * 128);
+  for (c = copper[back]; *c != 0x8a; c += 2) sum = (u16)(sum << 1 | sum >> 15) + c[0] + c[1];
+  bench_picture = sum;
+}
+#endif
+
 static void draw(void) {
   u16 seen, jump = new_scenery();
   static s32 last_x;
@@ -1813,9 +1896,13 @@ static void draw(void) {
   repeat_start(fg.buf[back], RING);
   if (sun_drawn) { sun_drawn = 0; repeat_start(sun_buf[back], SUN_RING); }
   copper_list();
+#if BENCH > 1
+  picture_sum();
+#endif
   if (first) { BENCH_TO(bench_draw); return; }
   draw_part(&fg, 6);
   draw_part(&bg, 4);
+  LAP();
   BENCH_TO(bench_draw);
   /* more in the time that is left; when there is none only in every other picture */
   if (phase & 1 || spare()) do {
@@ -1905,17 +1992,20 @@ int main(void) {
     if (t + 1024 > (u8 *)BANKED) { t = m; m += 1024; }
     pair_tab[i] = (u32 *)t;
   }
+#ifdef BENCH
+  bench_kept = bench_at = (u16 *)m; m += BENCH_KEEP * 22;
+#endif
   bob_start = m;
   INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;
   game_boot();
   for (i = 0; i < SELF_TEST; i++) game_tick_c();
 
   REG(0x104) = 0x24; REG(0x1fc) = 0; REG(0x34) = 0xff00;
-  REG(0x96) = 0x8640; /* the blitter alone at first */
+  REG(0x96) = 0x8240; /* the blitter alone at first */
   draw();
   REGP(0x80) = (u32)copper[0];
   REG(0x88) = 0;
-  REG(0x96) = 0x87e0;
+  REG(0x96) = 0x83e0;
   audio_init();
   REG(0x9a) = 0xc020;
   back = 1;
@@ -1933,21 +2023,21 @@ int main(void) {
     bench_inputs();
 #endif
     BENCH_FROM();
-    LAP();
+    LOOP_LAP();
 #ifdef TEST_ROUND
     test_round();
 #endif
     while (due--) { no_sprites = due; game_tick_c(); }
     BENCH_TO(bench_game);
-    LAP();
+    LOOP_LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */
-    LAP();
+    LOOP_LAP();
     BENCH_FROM();
     draw();
 #ifdef BENCH
     bench_report();
 #endif
-#ifdef SHOW_RATE
+#if defined(SHOW_RATE) && !defined(BENCH)
     show_times();
 #endif
     while ((u16)(vblanks - flip) < 2) ;
