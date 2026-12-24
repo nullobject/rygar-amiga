@@ -43,8 +43,8 @@ def fit(col, cnt, k, fixed=()):
     return np.round(cen).astype(int)
 
 
-WALLS = [4, 8, 10, 22]                     # rounds between large plain walls, where rows with
-                                    # colours of their own show as stripes
+WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where rows with colours of
+                                    # their own show as stripes: all rows get the same
 
 
 def fit_front(rows, others, pull):
@@ -158,7 +158,8 @@ def colours(e, r, S, hud):
             m = (row == k) & (yy >= TOP) & (yy < BOT)
             if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
         if r < 27: hud.append(np.vstack([pal[full[:TOP]].reshape(-1, 3), pal[full[BOT:]].reshape(-1, 3)]))
-    usual, front = fit_front(front[0], [(front[1], .5), (front[2], .15)], .4 if r in WALLS else .15 if r == 28 else .04)
+    if r in WALLS: usual, front = fit_front(front[0], [(front[1], .2), (front[2], .06)], 1e4)
+    else: usual, front = fit_front(front[0], [(front[1], .5), (front[2], .15)], .15 if r == 28 else .04)
     if r in WALLS: rows = [sum(rows, [])] * 16
     if r in SUN:                        # pen 7 is the empty background's alone
         sky = pal[256]
