@@ -71,7 +71,12 @@ _game_tick_c:
 	jmp	game_tick
 
 ; the Z80's refresh counter, which the game takes for random numbers
-read_r:	move.b	$dff007,d0
+read_r:
+	ifd	BENCH
+	moveq	#89,d0
+	else
+	move.b	$dff007,d0
+	endc
 	add.b	seed,d0
 	move.b	d0,seed
 	and.b	#$7f,d0

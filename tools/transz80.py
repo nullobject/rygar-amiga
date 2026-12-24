@@ -122,6 +122,43 @@ class Unit:
 # address with no register the arcade code still needs changed (the same address: the
 # code only deals with the common case first; None: it returns).
 NATIVE = {
+    # the scroll registers, from the values of the step before, which get the new ones: HL + DE, and (C04F) + 1D0
+    0x00070: (0x000A6, '''
+	add.w d2,d3
+	move.b $c031-$10000(a4),-(sp)
+	move.w (sp)+,d2
+	move.b $c030-$10000(a4),d2
+	lea $2b(a4,d2.w),a0
+	move.b (a0),$f810-$10000(a4)
+	move.b 1(a0),$f811-$10000(a4)
+	move.b d3,(a0)+
+	move.w d3,-(sp)
+	move.b (sp)+,(a0)+
+	move.b $c04c-$10000(a4),$f812-$10000(a4)
+	move.b $c050-$10000(a4),-(sp)
+	move.w (sp)+,d3
+	move.b $c04f-$10000(a4),d3
+	add.w #$1d0,d3
+	move.b (a0),$f813-$10000(a4)
+	move.b 1(a0),$f814-$10000(a4)
+	move.b d3,(a0)+
+	move.w d3,-(sp)
+	move.b (sp)+,(a0)
+	bra L_000A6'''),
+    # the joysticks' bits 0 and 1, and 2 and 3, change places
+    0x00FF7: (0x0101B, '''
+	lea $c055-$10000(a4),a0
+	moveq #1,d7
+.stick:	move.b (a0),d0
+	moveq #5,d5
+	and.b d0,d5
+	add.b d5,d5
+	lsr.b #1,d0
+	and.b #5,d0
+	or.b d5,d0
+	move.b d0,(a0)+
+	dbra d7,.stick
+	bra L_0101B'''),
     # the sprite list's entries of enemies: 24 of 6 bytes from the first four parts of the
     # six 48-byte objects at C589, and 19 from the 32-byte objects at C6A9; the two bytes
     # after each stay
@@ -129,15 +166,15 @@ NATIVE = {
 	lea $c589-$10000(a4),a0
 	lea $e200-$10000(a4),a1
 	moveq #5,d7
-.obj:	moveq #3,d5
-.part:	move.b (a0)+,(a1)+
+.obj:	rept 4
+	move.b (a0)+,(a1)+
 	move.b (a0)+,(a1)+
 	move.b (a0)+,(a1)+
 	move.b (a0)+,(a1)+
 	move.b (a0)+,(a1)+
 	move.b (a0)+,(a1)+
 	addq.l #2,a1
-	dbra d5,.part
+	endr
 	lea 24(a0),a0
 	dbra d7,.obj
 	lea $c6a9-$10000(a4),a0
@@ -153,10 +190,78 @@ NATIVE = {
 	lea 26(a0),a0
 	dbra d7,.small
 	bra L_004F4'''),
-    # the rest of the sprite list, when no picture is drawn from it
-    0x00471: (0x00515, '''
+    # the sprite list's entries of the player and what he throws
+    0x0041C: (0x00471, '''
+	lea $e190-$10000(a4),a0
+	lea $e0c0-$10000(a4),a1
+	move.l (a0)+,(a1)+
+	move.w (a0),(a1)
+	move.b #$28,$e0c1-$10000(a4)
+	lea $c07e-$10000(a4),a0
+	lea $e180-$10000(a4),a1
+	rept 5
+	move.l (a0)+,(a1)+
+	endr
+	move.w (a0),(a1)
+	move.b #$20,$e191-$10000(a4)
+	lea $c46f-$10000(a4),a0
+	lea $e1c8-$10000(a4),a1
+	rept 6
+	move.b (a0)+,(a1)+
+	endr
+	lea $c482-$10000(a4),a0
+	lea $e380-$10000(a4),a1
+	moveq #1,d7
+.timed:	tst.b (a0)+
+	beq.s .over
+	subq.b #1,-1(a0)
+	bne.s .shown
+	clr.b (a0)
+.shown:	rept 6
+	move.b (a0)+,(a1)+
+	endr
+	addq.l #2,a1
+	dbra d7,.timed
+	bra.s .end
+.over:	addq.l #6,a0
+	addq.l #8,a1
+	dbra d7,.timed
+.end:	moveq #0,d1
+	bra L_00471'''),
+    # the rest of the sprite list, when no picture is drawn from it; up to the enemies when one is
+    0x00471: (0x004B1, '''
 	tst.w _no_sprites
-	bne L_00515'''),
+	bne L_00515
+	lea $c452-$10000(a4),a0
+	lea $e1a0-$10000(a4),a1
+	rept 4
+	move.l (a0)+,(a1)+
+	endr
+	lea $c441-$10000(a4),a0
+	rept 8
+	move.b (a0)+,(a1)+
+	endr
+	lea $c44b-$10000(a4),a0
+	rept 6
+	move.b (a0)+,(a1)+
+	endr
+	lea $c476-$10000(a4),a0
+	lea $e198-$10000(a4),a1
+	move.l (a0)+,(a1)+
+	move.w (a0),(a1)
+	move.b $c031-$10000(a4),-(sp)
+	move.w (sp)+,d3
+	move.b $c030-$10000(a4),d3
+	lea 3(a4,d3.w),a0
+	move.b 1(a0),-(sp)
+	move.w (sp)+,d3
+	move.b (a0),d3
+	lea 3(a4,d3.w),a0
+	lea $e1c0-$10000(a4),a1
+	rept 6
+	move.b (a0)+,(a1)+
+	endr
+	bra L_004B1'''),
     # which column of the map an object is over: HL += E = ((x + 16 + scroll) & 1FF) >> 4
     0x02800: (None, '''
 	moveq #0,d2
@@ -176,29 +281,258 @@ NATIVE = {
 	and.b #15,d1
 	add.w d2,d3
 	rts'''),
-    # Rygar against the enemies: free slots
+    # Loops over slots: the free ones, which mostly come in a row, in a short loop. The counters in
+    # memory have to be right again at the next used one, and where the arcade's loop ends.
+    # Rygar against the enemies
     0x04174: (0x04174, '''
-.free:	move.b (a4,d3.w),d7
-	and.b #$c1,d7
+	move.b (a4,d3.w),d7
+	moveq #$ffffffc1,d5
+	and.b d5,d7
 	subq.b #1,d7
 	beq.s .used
-	add.w #32,d3
-	lea 32(a3),a3
-	subq.b #1,39(a2)
-	bne.s .free
-	bra L_044C7
+	moveq #0,d7
+	move.b 39(a2),d7
+	subq.w #2,d7
+	bmi L_044C7
+	lea (a4,d3.w),a0
+	move.l a0,a1
+.free:	lea 32(a0),a0
+	move.b (a0),d0
+	and.b d5,d0
+	subq.b #1,d0
+	dbeq d7,.free
+	bne L_044C7
+	addq.b #1,d7
+	move.b d7,39(a2)
+	sub.l a1,a0
+	add.w a0,d3
+	add.l a0,a3
 .used:'''),
-    # the six large objects: free slots
-    0x0655D: (0x0655D, '''
-.free:	move.b (a2),d7
-	and.b #$c1,d7
-	bne.s .used
-	add.w d2,a2
-	sub.w #$100,d1
-	cmp.w #$100,d1
-	bcc.s .free
+    # and against the six large objects
+    0x044E4: (0x044EE, '''
+	move.b (a4,d3.w),d7
+	moveq #$ffffffc1,d5
+	and.b d5,d7
+	subq.b #1,d7
+	beq.s .used
+	moveq #0,d7
+	move.b 39(a2),d7
+	subq.w #2,d7
+	bmi.s .end
+	lea (a4,d3.w),a0
+	move.l a0,a1
+.free:	lea 48(a0),a0
+	move.b (a0),d0
+	and.b d5,d0
+	subq.b #1,d0
+	dbeq d7,.free
+	bne.s .end
+	addq.b #1,d7
+	move.b d7,39(a2)
+	sub.l a1,a0
+	add.w a0,d3
+	add.l a0,a3
+	bra.s .used
+.end:	clr.b 39(a2)
+	lea $c6a6-$10000(a4),a3
 	rts
-.used:'''),
+.used:	move.w d3,-(sp)
+	bra L_044EE'''),
+    # his weapon against the enemies
+    0x006C6: (0x006CC, '''
+	move.b (a4,d3.w),d0
+	bgt.s .used
+	moveq #0,d7
+	move.b 6(a3),d7
+	subq.w #2,d7
+	bmi L_0089A
+	lea (a4,d3.w),a0
+	move.l a0,a1
+.free:	lea 32(a0),a0
+	move.b (a0),d0
+	dbgt d7,.free
+	ble L_0089A
+	addq.b #1,d7
+	move.b d7,6(a3)
+	sub.l a1,a0
+	add.w a0,d3
+	add.l a0,a2
+.used:	move.w d3,-(sp)
+	bra L_006D1'''),
+    # Rygar's sprites that he stands on or runs into
+    0x048C1: (0x048C7, '''
+	btst #3,(a4,d3.w)
+	bne.s .used
+	moveq #0,d7
+	move.b 39(a2),d7
+	subq.w #2,d7
+	bmi.s .end
+	lea (a4,d3.w),a0
+	move.l a0,a1
+	moveq #3,d5
+.free:	addq.l #8,a0
+	btst d5,(a0)
+	dbne d7,.free
+	beq.s .end
+	addq.b #1,d7
+	move.b d7,39(a2)
+	sub.l a1,a0
+	add.w a0,d3
+	bra.s .used
+.end:	clr.b 39(a2)
+	moveq #8,d2
+	bra L_04920
+.used:	move.w d3,-(sp)
+	bra L_048C7'''),
+    # the objects' updates
+    0x0655D: (0x06580, '''
+	moveq #$ffffffc1,d5
+	move.b (a2),d7
+	and.b d5,d7
+	bne.s .used
+	move.w d1,d7
+	lsr.w #8,d7
+	subq.w #2,d7
+	bmi.s .end
+.free:	add.w d2,a2
+	move.b (a2),d0
+	and.b d5,d0
+	dbne d7,.free
+	beq.s .end
+	addq.w #1,d7
+	lsl.w #8,d7
+	move.b d1,d7
+	move.w d7,d1
+	move.b d0,d7
+	bra.s .used
+.end:	add.w d2,a2
+	and.w #$ff,d1
+	rts
+.used:	move.w d1,-(sp)
+	move.w d2,-(sp)
+	pea L_06579
+	tst.b d7
+	bmi L_06580
+	add.b d7,d7
+	bmi L_069E4
+	bra L_06A96'''),
+    # the update routine of an object's type, from the table at AB00: it gets the registers that the arcade code has there
+    0x06A96: (0x06AAE, '''
+	move.w a2,-(sp)
+	move.w a3,-(sp)
+	move.b 2(a2),d0
+	add.b d0,d0
+	moveq #0,d7
+	move.b d0,d7
+	lea $ab00-$10000(a4),a0
+	add.w d7,a0
+	move.b 1(a0),-(sp)
+	move.w (sp)+,d3
+	move.b (a0),d3
+	move.w #$6aae,d2
+	moveq #0,d6
+	pea L_06AAE
+	move.w d3,d7
+	addq.w #1,d7
+	and.w #$fffe,d7
+	move.w (a4,d7.w),d7
+	lea jump_table,a0
+	move.l (a0,d7.w),a0
+	jmp (a0)'''),
+    # is A in the table of 7 at 7134?
+    0x065F9: (0x06602, '''
+	lea $7134(a4),a0
+	moveq #6,d7
+.find:	cmp.b (a0)+,d0
+	dbeq d7,.find
+	beq L_06602
+	rts'''),
+    # an object's step to the side: position (IX+8, IX+10) + or - speed (IX+12, IX+11), when neither Rygar is dying nor
+    # the enemies are slowed down
+    0x09C31: (0x09C31, '''
+	move.b $c028-$10000(a4),d0
+	and.b #6,d0
+	bne.s .other
+	move.b $c031-$10000(a4),-(sp)
+	move.w (sp)+,d3
+	move.b $c030-$10000(a4),d3
+	btst #6,(a4,d3.w)
+	bne.s .other
+	move.w d1,-(sp)
+	move.b 3(a2),(sp)
+	move.w (sp)+,d1
+	move.b 12(a2),-(sp)
+	move.w (sp)+,d2
+	move.b 11(a2),d2
+	move.b 8(a2),-(sp)
+	move.w (sp)+,d3
+	move.b 10(a2),d3
+	btst #8,d1
+	bne.s .right
+	sub.w d2,d3
+	bcs.s .over
+.store:	move.b d3,10(a2)
+	move.w d3,-(sp)
+	move.b (sp)+,8(a2)
+	btst #4,6(a2)
+	bne L_09CA6
+	moveq #0,d6
+	rts
+.right:	add.w d2,d3
+	bcc.s .store
+.over:	move.b d3,10(a2)
+	move.w d3,-(sp)
+	move.b (sp)+,8(a2)
+	move.b 6(a2),d0
+	eor.b #16,d0
+	move.b d0,6(a2)
+	moveq #0,d6
+	rts
+.other:'''),
+    # HL + or - DE by an object's direction, when the enemies are not slowed down
+    0x09F29: (0x09F29, '''
+	move.b $c028-$10000(a4),d0
+	btst #1,d0
+	bne.s .other
+	btst #0,3(a2)
+	beq.s .left
+	add.w d2,d3
+	move.w sr,d6
+	rts
+.left:	sub.w d2,d3
+	move.w sr,d6
+	rts
+.other:'''),
+    # the 32 tiles of a row that change places with the one below
+    0x00E71: (0x00EAF, '''
+	lea (a4,d3.w),a0
+	move.w d1,d7
+	lsr.w #8,d7
+	subq.w #1,d7
+.tile:	move.b (a0)+,d0
+	cmp.b #$66,d0
+	beq.s .swap
+	cmp.b #$78,d0
+	beq.s .swap
+	cmp.b #$c5,d0
+	bcs.s .next
+	cmp.b #$cb,d0
+	bcc.s .next
+	cmp.b #$c8,d0
+	bcs.s .swap
+	cmp.b #$ca,d0
+	beq.s .swap
+.next:	dbra d7,.tile
+	and.w #$ff,d1
+	bra L_00EAF
+.swap:	addq.w #1,d7
+	lsl.w #8,d7
+	move.b d1,d7
+	move.w d7,d1
+	move.w a0,d3
+	subq.w #1,d3
+	move.w d1,-(sp)
+	bra L_00E72'''),
     # an object low on the screen: is it over one of the tiles at 7113 (A = 3) or 7119 (A = 2)?
     0x06FE3: (0x07014, '''
 	moveq #1,d5
@@ -247,17 +581,21 @@ NATIVE = {
 	add.w #256,d2
 .left:	add.w #32,d2
 	and.w #511,d2
-	move.b 7(a2),d5
+	moveq #30,d5
+	sub.b 7(a2),d5
 	moveq #5,d7
-.sprite: btst #2,2(a3)
-	beq.s .next
-	move.b 6(a3),d0
-	add.b #30,d0
-	cmp.b d5,d0
-	bcs.s .next
-	sub.b #60,d0
-	cmp.b d5,d0
+.sprite: move.b 6(a3),d0
+	add.b d5,d0
+	cmp.b #60,d0
 	bcc.s .next
+	btst #2,2(a3)
+	beq.s .next
+	move.b 6(a3),d0			; the arcade's sums are of 8 bits: not over the top edge
+	add.b #30,d0
+	cmp.b #60,d0
+	bcs.s .next
+	cmp.b 7(a2),d0
+	bcs.s .next
 	moveq #0,d3
 	move.b 7(a3),d3
 	btst #4,5(a3)
@@ -386,6 +724,7 @@ class Translator:
             n = 0
             while n < 7 and more(n + 1) and (lambda x: (x.op,) + x.args)(more(n + 1)[-1]) == t: n += 1
             if n: return n
+        if i.op == 'ld' and i.args[0] == 'a' and i.args[1] != 'r' and j.op in ('or', 'and') and j.args[1] == 'a': return 1
         if i.op == 'ld' and j.op == 'ld':
             r, s = i.args[0], j.args[0]
             if (r, s) in (('l', 'h'), ('e', 'd'), ('c', 'b'), ('h', 'l'), ('d', 'e'), ('b', 'c')):
@@ -579,7 +918,7 @@ class Translator:
                 else: self.o('move.w %s,d7' % DN[s], 'clr.b d7', 'and.w #$ff,%s' % DN[d], 'or.w d7,%s' % DN[d])
             else: self.store_high(d, self.src(s))
         elif isinstance(s, str) and s in HIGH: self.o('move.w %s,-(sp)' % DN[s], 'move.b (sp)+,%s' % DN[d])
-        elif s == 0 and d == 'a': self.o('moveq #0,d0')
+        elif isinstance(s, int) and d == 'a': self.o('moveq #%d,d0' % (s - 256 if s > 127 else s))
         else: self.o('move.b %s,%s' % (self.src(s), DN[d]))
 
     def ld16(self, d, s):
@@ -760,6 +1099,7 @@ class Translator:
             if i.args[0] == 'e': self.o('move.b 1(a0),-(sp)', 'move.w (sp)+,d2', 'move.b (a0),d2')
             else: self.o('move.b d2,(a0)+', 'move.w d2,-(sp)', 'move.b (sp)+,(a0)')
             self.o('addq.w #1,d3'); return 'LL'
+        if j.op in ('or', 'and'): self.ld8('a', i.args[1]); return 'DD'   # the move sets the flags
         x, y = i.args[1], j.args[1]
         if ind(x): self.o('move.b %s,-(sp)' % self.ea(y), 'move.w (sp)+,%s' % DN[i.args[0]], 'move.b %s,%s' % (self.ea(x), DN[i.args[0]]))
         else: self.o('move.w %s,%s' % (DN[x], DN[i.args[0]]))
@@ -785,6 +1125,7 @@ class Translator:
             w('; jp (hl): the 68000 code for a Z80 address. game_start puts the place in this')
             w('; table at the address (made even) in the image, where nothing reads the Z80 code.')
             seen = set()
+            assert set(NATIVE) <= set(un), 'NATIVE inside a group'
             w('jump_table:')
             for t in sorted({t for s, v in p.jumps.items() for t in v} | {x.addr + x.n for x in p.code.values() if x.op == 'call' and x.target in program.STORES_PC}):
                 n = (t + 1) & 0xfffe

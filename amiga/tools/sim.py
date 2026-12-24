@@ -53,6 +53,7 @@ class Sim:
         line = int(self.at) // LINE
         if r == 4: return line >> 8
         if r == 6: return (line & 255) << 8
+        if r == 0x18: return 0x3000             # the serial port has sent everything
         return 0
 
     def ptr(self, r): return (self.reg[r] << 16 | self.reg[r + 2]) & 0xffffe
