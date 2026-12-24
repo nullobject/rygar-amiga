@@ -1,9 +1,9 @@
-# Rygar for the Amiga (OCS): vbcc (its kick13 configuration) or GCC, vasmm68k_mot, vlink, fs-uae.
+# Rygar for the Amiga (OCS): GCC 16.2 for AmigaOS (see README.md) or vbcc, vasmm68k_mot, vlink, fs-uae.
 # Run `make help` for targets.
 #
 # Common overrides:
 #   DEFS=...   extra C defines: -DSHOW_RATE (or =2), -DTEST_ROUND=n -DTEST_FG=n -DTEST_BG=n
-#   GCC=...    compile with this m68k-amigaos-gcc (github.com/blitterstudio/m68k-amigaos-gcc) instead of vbcc
+#   GCC=...    the m68k-amigaos-gcc to compile with; empty (make GCC=) for vbcc and its kick13 configuration
 #   OPT_main=... extra flags for main.c alone, after CFLAGS
 #   FSUAE_ARGS / KICK13
 
@@ -12,6 +12,9 @@ KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 
 # The target machine: an A500 with 1MB of chip RAM, Kickstart 1.3.
 FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
+
+# The one in the home folder, or else the one in the PATH
+GCC ?= $(firstword $(wildcard $(HOME)/.local/opt/amiga-gcc-16.2/bin/m68k-amigaos-gcc) m68k-amigaos-gcc)
 
 ifeq ($(GCC),)
 CC68K = vc
@@ -43,6 +46,7 @@ $(ROMS):
 
 # Rebuild when GCC, DEFS or OPT_main changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
+	@command -v $(CC68K) > /dev/null || { echo "No C compiler: $(CC68K) not found. Install GCC 16.2 (see README.md), or use make GCC=/path/to/m68k-amigaos-gcc, or make GCC= for vbcc" >&2; exit 1; }
 	@mkdir -p build
 	@echo 'GCC=$(GCC) $(OPT_main) $(DEFS)' | cmp -s - $@ || echo 'GCC=$(GCC) $(OPT_main) $(DEFS)' > $@
 FORCE:
@@ -113,5 +117,6 @@ help:
 	@echo "  check-game   Only the program (needs machine68k)"
 	@echo "  check-sound  Only the sound"
 	@echo "  clean        Remove what was built, but not the samples in ../out (the next build takes 2 minutes)"
+	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
 .PHONY: all run check check-game check-sound clean help FORCE
