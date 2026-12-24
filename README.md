@@ -41,10 +41,15 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
 
 ## Building the disk
 
-    python3 tools/samples.py roms                      # once: a few minutes
     cd amiga
-    python3 tools/palettes.py ../roms build/palettes.bin
-    sh build.sh                                        # build/rygar.adf
+    make            # build/rygar.adf
+    make run        # and boot it in fs-uae
+    make check      # compare the translated program and the sound with the arcade's
+    make help       # all targets
+
+The first build takes about six minutes: it plays the whole game for the palettes. Later ones
+make only what changed. `make DEFS=...` passes defines to the C code; `-DSHOW_RATE` shows the
+pictures a second. Program space is nearly full, so that needs `OPT_main=-fno-inline-functions` too.
 
 Needs m68k-linux-gnu gcc and binutils. It boots on an A500 with 1 MB of chip memory. Joystick
 in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts, 2 starts a game for two.
