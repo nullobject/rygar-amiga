@@ -11,7 +11,6 @@ import machine68k as M
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools')]
 import rygar_emu
 HERE = os.path.dirname(os.path.abspath(__file__))
-CROSS = os.environ.get('CROSS', 'm68k-linux-gnu-')
 BUILD = os.path.join(HERE, '..', 'build')
 FRAME = 141867                                  # cycles in a 50 Hz frame
 
@@ -22,10 +21,7 @@ SLICE = 256                                     # cycles between looks at the bl
 class Sim:
     def __init__(self, romdir):
         R = rygar_emu.load_roms(romdir)
-        self.sym = {}
-        for l in subprocess.check_output([CROSS + 'nm', '-n', BUILD + '/rygar.elf'], text=True).split('\n'):
-            w = l.split()
-            if len(w) == 3: self.sym[w[2]] = int(w[0], 16)
+        self.sym = {n: int(a, 16) for a, n in (l.split(':') for l in open(BUILD + '/rygar.sym').read().split())}
         self.m = M.Machine(M.CPUType.M68000, 2048)
         self.mem, self.cpu = self.m.mem, self.m.cpu
         self.reg = collections.defaultdict(int)
@@ -200,15 +196,10 @@ def main():
             i = bisect.bisect_right(keys, pc) - 1
             nm = names[i][1] if i >= 0 else '?'
             if nm[0] != '_': game[nm] += c
-            t[nm if nm[0] == '_' and nm in C_NAMES(s) else 'game'] += c
+            t['game' if nm[0] != '_' or nm[:5] == '_game' else nm] += c
         tot = sum(t.values()); np_ = max(1, s.pictures - first)
         for k, c in t.most_common(25): print('%-16s %5.1f%% %8d cycles a picture' % (k, 100 * c / tot, c // np_))
         print('the game:', ' '.join('%s:%d' % (k, c // np_) for k, c in game.most_common(40)))
-
-
-def C_NAMES(s):
-    return set(l.split()[2] for l in subprocess.check_output([CROSS + 'nm', BUILD + '/main.o'], text=True).split('\n')
-               if len(l.split()) == 3) | {'_diff_words'}
 
 
 if __name__ == '__main__': main()

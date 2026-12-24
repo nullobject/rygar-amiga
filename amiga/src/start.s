@@ -6,7 +6,7 @@ GSTACK	equ	$ff000
 
 	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites
 	xdef	read_r,sound_out
-	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,game_start,game_tick,__bss_start,_end
+	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
 
 	section	code,code
 _start:
@@ -22,6 +22,7 @@ _start:
 .vec:	move.l	a1,(a0)+
 	dbra	d0,.vec
 	move.l	#level3,$6c
+	lea	_SDA_BASE_,a4			; C finds its variables with a4: set it wherever C is called
 	jsr	_main
 	bra.s	*
 
@@ -30,7 +31,8 @@ crash:	move.w	#$7fff,$dff09a
 .loop:	move.w	#$f00,$dff180
 	bra.s	.loop
 
-level3:	movem.l	d0-d1/a0-a1,-(sp)
+level3:	movem.l	d0-d1/a0-a1/a4,-(sp)
+	lea	_SDA_BASE_,a4
 	move.w	#$20,$dff09c
 	addq.w	#1,_vblanks
 	btst	#3,$bfed01			; a key?
@@ -57,7 +59,7 @@ level3:	movem.l	d0-d1/a0-a1,-(sp)
 	bne.s	.hold
 	bclr	#6,$bfee01
 .nokey:	jsr	_audio_vblank
-	movem.l	(sp)+,d0-d1/a0-a1
+	movem.l	(sp)+,d0-d1/a0-a1/a4
 	rte
 
 _game_boot:
@@ -77,12 +79,13 @@ read_r:	move.b	$dff007,d0
 ; the game sends a sound command: d0. The translated code may still need the flags after it
 sound_out:
 	move.w	sr,-(sp)
-	movem.l	d0-d1/a0-a1,-(sp)
+	movem.l	d0-d1/a0-a1/a4,-(sp)
+	lea	_SDA_BASE_,a4
 	and.l	#$ff,d0
 	move.l	d0,-(sp)
 	jsr	_audio_command
 	addq.l	#4,sp
-	movem.l	(sp)+,d0-d1/a0-a1
+	movem.l	(sp)+,d0-d1/a0-a1/a4
 	move.w	(sp)+,ccr
 	rts
 
@@ -288,16 +291,22 @@ _blit_sprites:
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
 .changed:
+	move.l	a4,-(sp)
 	move.l	a2,-(sp)
+	lea	_SDA_BASE_,a4
 	jsr	_find_bob
 	addq.l	#4,sp
+	move.l	(sp)+,a4
 	tst.w	d0
 	beq.s	.in
 	move.l	(a2),d1
 	bra	.soft
-.slow:	move.l	a2,-(sp)
+.slow:	move.l	a4,-(sp)
+	move.l	a2,-(sp)
+	lea	_SDA_BASE_,a4
 	jsr	_slow_sprite
 	addq.l	#4,sp
+	move.l	(sp)+,a4
 	bra.s	.in
 
 ; u16 sprite_list(const u8 *end, u32 n, const u8 **list)
@@ -431,3 +440,6 @@ _convert:
 _vblanks: ds.w	1
 _key_down: ds.b	128
 seed:	ds.b	2
+
+	include	"rt.s"
+	include	"game68k.s"

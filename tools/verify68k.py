@@ -7,14 +7,13 @@ Both sides get the interrupt when the main program waits for it (see
 emu_lockstep in rygar_core.c). After each step all of the Z80's RAM (without its
 stack), the scroll registers and the sounds sent have to be the same. Two of three steps leave the
 sprite list out (_no_sprites), which is then not compared. Needs
-build/game68k.s (transz80.py) and m68k-linux-gnu-as/ld.
+build/game68k.s (transz80.py), vasmm68k_mot and vlink.
 """
 import os, subprocess, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rygar_emu
 
-CROSS = os.environ.get('CROSS', 'm68k-linux-gnu-')
 ROOT = rygar_emu.ROOT
 IMAGE, BANKED, CODE, RLIST, SLIST = 0x18000, 0x28000, 0x100000, 0xa0000, 0xb0000
 STACK = 0xcf00          # C000-CFFF: from here up the Z80's stack
@@ -25,36 +24,16 @@ def link():
     run = lambda *a: subprocess.check_call(a, cwd=b)
     srcs = [os.path.join(b, f) for f in ('../amiga/src/verify_rt.s', '../amiga/src/rt.s', 'game68k.s')]
     if not os.path.exists(b + '/verify.bin') or os.path.getmtime(b + '/verify.bin') < max(map(os.path.getmtime, srcs)): assemble(srcs, run)
-    sym = {}
-    for l in subprocess.check_output([CROSS + 'nm', 'verify.elf'], cwd=b, text=True).splitlines():
-        if len(l.split()) < 3: continue
-        v, _, n = l.split()
-        sym[n] = int(v, 16)
-    return open(os.path.join(b, 'verify.bin'), 'rb').read(), sym
+    sym = {n: int(a, 16) for a, n in (l.split(':') for l in open(b + '/verify.sym').read().split())}
+    return open(b + '/verify.bin', 'rb').read(), sym
 
 
 def assemble(srcs, run):
-    # one source: gas in its Motorola mode, without vasm's section names and exports
-    src = ''
-    for f in srcs: src += open(f).read()
-    out = []
-    n = 0
-    for l in src.split('\n'):
-        t = l.split()
-        if t[:1] == ['section']: l = '\tsection .data' if 'bss' in l else '\tsection .text'
-        elif t[:1] == ['xdef']: l = ''
-        out.append(l)
-    # local labels (.x) belong to the last global one
-    scope, res = 0, []
-    import re
-    for l in out:
-        m = re.match(r'([A-Za-z_]\w*):', l)
-        if m: scope += 1
-        res.append(re.sub(r'(?<![\w$)])\.(\w+)(?=[:,\s]|$)', lambda m: m.group(0) if l.startswith('\t.') else 'z%d_%s' % (scope, m.group(1)), l) if 'section' not in l else l)
-    open(os.path.join(ROOT, 'build', 'verify.s'), 'w').write('\n'.join(res) + '\n')
-    run(CROSS + 'as', '-m68000', '--mri', '-o', 'verify.o', 'verify.s')
-    run(CROSS + 'ld', '-Ttext=0x%x' % CODE, '-Tdata=0x80000', '-e', '0', '-o', 'verify.elf', 'verify.o')
-    run(CROSS + 'objcopy', '-O', 'binary', '-j', '.text', 'verify.elf', 'verify.bin')
+    open(os.path.join(ROOT, 'build', 'verify.s'), 'w').write(''.join('\tinclude\t"%s"\n' % f for f in srcs))
+    open(os.path.join(ROOT, 'build', 'verify.ld'), 'w').write(
+        'SECTIONS { . = 0x%x; .text : { *(code) } . = 0x80000; .bss (NOLOAD) : { *(vars) } }' % CODE)
+    run('vasmm68k_mot', '-quiet', '-m68000', '-nowarn=2047', '-Fhunk', '-o', 'verify.o', 'verify.s')
+    run('vlink', '-brawbin1', '-T', 'verify.ld', '-symfile', 'verify.sym', '-o', 'verify.bin', 'verify.o')
 
 
 class Port:

@@ -4,13 +4,16 @@
 usage: mkadf.py romdir program.bin boot.s out.adf
 """
 import os, subprocess, sys
-sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for p in ('.', '../../tools')]
-import gas, rygar_emu
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for p in ('../../tools',)]
+import rygar_emu
 
-CROSS = os.environ.get('CROSS', 'm68k-linux-gnu-')
 R = rygar_emu.load_roms(sys.argv[1])
 prog = open(sys.argv[2], 'rb').read()
-assert len(prog) <= 0x20000 - 0x1000, 'program too large: %x' % len(prog)
+room = 0x20000 - 0x1000 - len(prog)
+sym = {n: int(a, 16) for a, n in (l.split(':') for l in open(os.path.splitext(sys.argv[2])[0] + '.sym').read().split())}
+if room < 0: sys.exit('program too large by %d bytes' % -room)
+if sym['_end'] > 0xfd000: sys.exit('variables too large by %d bytes' % (sym['_end'] - 0xfd000))
+print('%d bytes left for the program, %d for variables' % (room, 0xfd000 - sym['_end']))
 mem = bytearray(0xa0000)
 def put(a, b): mem[a:a + len(b)] = b
 put(0x1000, prog)
@@ -27,10 +30,7 @@ put(0x60000, R['bg'])
 put(0x80000, R['spr'])
 body = bytes(mem[0x1000:])
 d = os.path.dirname(os.path.abspath(sys.argv[4]))
-open(d + '/boot_gas.s', 'w').write('PROGSIZE equ %d\n' % len(body) + gas.convert([open(sys.argv[3]).read()]))
-for c in ([CROSS + 'as', '-m68000', '--mri', '-o', 'boot.o', 'boot_gas.s'],
-          [CROSS + 'ld', '-Ttext=0', '-e', '0', '-o', 'boot.elf', 'boot.o'],
-          [CROSS + 'objcopy', '-O', 'binary', '-j', '.text', 'boot.elf', 'boot.bin']): subprocess.check_call(c, cwd=d)
+subprocess.check_call(['vasmm68k_mot', '-quiet', '-m68000', '-Fbin', '-DPROGSIZE=%d' % len(body), '-o', d + '/boot.bin', sys.argv[3]])
 b = bytearray(open(d + '/boot.bin', 'rb').read().ljust(1024, b'\0'))
 s = 0
 for i in range(0, 1024, 4):

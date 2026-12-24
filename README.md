@@ -32,7 +32,7 @@ from them (listings, translated code, graphics, disks) stay out of the repositor
     python3 tools/fuzz68k.py roms 3000 1               # random play in each round
     python3 tools/fuzz68k.py roms 30000 1 whole        # whole games
 
-Needs numpy, machine68k and m68k-linux-gnu-as/ld (or set `CROSS=m68k-elf-`).
+Needs numpy, machine68k, vasmm68k_mot and vlink.
 
 In lockstep mode the interrupt comes only while the main program waits for it, on both
 sides; `ld a,r` (the game's random numbers) is replayed from the arcade side.
@@ -49,9 +49,9 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
 
 The first build takes about six minutes: it plays the whole game for the palettes. Later ones
 make only what changed. `make DEFS=...` passes defines to the C code; `-DSHOW_RATE` shows the
-pictures a second. Program space is nearly full, so that needs `OPT_main=-fno-inline-functions` too.
+pictures a second. Program space is nearly full: the build says how much is left.
 
-Needs gcc and binutils for m68k-linux-gnu or m68k-elf; the Makefile takes what is there.
+Needs vbcc with its kick13 target, vasmm68k_mot and vlink, as oscar-amiga does.
 It boots on an A500 with 1 MB of chip memory. Joystick in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump); 5 puts in a coin, 1 starts, 2 starts a game for two.
 
 ## Display

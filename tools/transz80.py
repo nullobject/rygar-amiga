@@ -152,11 +152,11 @@ NATIVE = {
 	addq.l #2,a1
 	lea 26(a0),a0
 	dbra d7,.small
-	jbra L_004F4'''),
+	bra L_004F4'''),
     # the rest of the sprite list, when no picture is drawn from it
     0x00471: (0x00515, '''
 	tst.w _no_sprites
-	jbne L_00515'''),
+	bne L_00515'''),
     # which column of the map an object is over: HL += E = ((x + 16 + scroll) & 1FF) >> 4
     0x02800: (None, '''
 	moveq #0,d2
@@ -186,7 +186,7 @@ NATIVE = {
 	lea 32(a3),a3
 	subq.b #1,39(a2)
 	bne.s .free
-	jbra L_044C7
+	bra L_044C7
 .used:'''),
     # the six large objects: free slots
     0x0655D: (0x0655D, '''
@@ -204,7 +204,7 @@ NATIVE = {
 	moveq #1,d5
 	and.b d1,d5
 	move.w #$d960,d3
-	jbsr L_02800
+	bsr L_02800
 	move.b (a4,d3.w),d0
 	lea $7113(a4),a0
 	moveq #1,d7
@@ -224,10 +224,10 @@ NATIVE = {
 	bne L_07014
 	moveq #2,d0
 	addq.l #2,sp
-	jbra L_0708F
+	bra L_0708F
 .three:	moveq #3,d0
 	addq.l #2,sp
-	jbra L_0708F'''),
+	bra L_0708F'''),
     # is an object (IX) next to one of the player's six sprites (C906, or C936), less than
     # B across: A = 1 and no carry, or carry
     0x07014: (0x0708B, '''
@@ -272,9 +272,9 @@ NATIVE = {
 	bcs.s .hit
 .next:	addq.l #8,a3
 	dbra d7,.sprite
-	jbra L_0708B
+	bra L_0708B
 .hit:	moveq #1,d0
-	jbra L_0708F'''),
+	bra L_0708F'''),
 }
 
 
@@ -560,7 +560,7 @@ class Translator:
         if isinstance(d, tuple) and d[0] >= 0xf800:
             assert s == 'a'
             if d[0] == 0xf808: self.o('move.b d0,d7', 'and.w #$78,d7', 'lsl.w #8,d7', 'move.l bank_base,a5', 'add.w d7,a5')
-            elif d[0] == 0xf806: self.o('jbsr sound_out')
+            elif d[0] == 0xf806: self.o('bsr sound_out')
             elif d[0] < 0xf806: self.o('move.b d0,%s' % self.ea((d[0] + SCROLL_SHADOW,)))
             return
         if isinstance(d, tuple) or ind(d):
@@ -601,7 +601,7 @@ class Translator:
         o = i.op
         if len(u.ins) > 1: return self.emit_group(u)
         if o in ('nop', 'di', 'ei', 'im', 'exx') or o == 'ex' and a[0] == 'af': return 'KK'
-        if o == 'halt': self.o('jbsr yield'); return 'LL'
+        if o == 'halt': self.o('bsr yield'); return 'LL'
         if o == 'rst': return self.emit_rst(i.target)
         if i.flow == 'ijump':
             self.o('move.w d3,d7', 'addq.w #1,d7', 'and.w #$fffe,d7', 'move.w (a4,d7.w),d7', 'lea jump_table,a0', 'move.l (a0,d7.w),a0', 'jmp (a0)')
@@ -609,21 +609,21 @@ class Translator:
         if o == 'djnz':
             if i.target == i.addr:
                 self.o('and.w #$ff,d1'); return 'LL'          # a delay
-            self.o('sub.w #$100,d1', 'cmp.w #$100,d1', 'jbcc %s' % self.branch(i.target)); return 'LL'
+            self.o('sub.w #$100,d1', 'cmp.w #$100,d1', 'bcc %s' % self.branch(i.target)); return 'LL'
         if o in ('jr', 'jp'):
             if i.addr in program.WAITS:
                 l = self.label()
-                self.o('b%s.s %s' % (INV[a[0]], l), 'jbsr yield', 'jbra %s' % self.branch(i.target), '%s:' % l)
-            elif i.flow == 'jump': self.o('jbra %s' % self.branch(i.target))
-            else: self.o('jb%s %s' % (CC68[a[0]], self.branch(i.target)))
+                self.o('b%s.s %s' % (INV[a[0]], l), 'bsr yield', 'bra %s' % self.branch(i.target), '%s:' % l)
+            elif i.flow == 'jump': self.o('bra %s' % self.branch(i.target))
+            else: self.o('b%s %s' % (CC68[a[0]], self.branch(i.target)))
             return 'KK'
         if o == 'call':
             if i.target in program.STORES_PC:
-                self.o('move.w #%d,d3' % (i.addr + i.n), 'jbra %s' % self.branch(i.target + 1)); return 'LL'
+                self.o('move.w #%d,d3' % (i.addr + i.n), 'bra %s' % self.branch(i.target + 1)); return 'LL'
             if i.flow == 'ccall':
                 l = self.label()
-                self.o('b%s.s %s' % (INV[a[0]], l), 'jbsr %s' % self.branch(i.target), '%s:' % l)
-            else: self.o('jbsr %s' % self.branch(i.target))
+                self.o('b%s.s %s' % (INV[a[0]], l), 'bsr %s' % self.branch(i.target), '%s:' % l)
+            else: self.o('bsr %s' % self.branch(i.target))
             return 'KK'
         if o in ('ret', 'reti'):
             if i.flow == 'cret':
@@ -633,7 +633,7 @@ class Translator:
             return 'KK'
         if o == 'ld':
             d, s = a
-            if s == 'r': self.o('jbsr read_r', 'tst.b d0'); return 'DL'
+            if s == 'r': self.o('bsr read_r', 'tst.b d0'); return 'DL'
             if d == 'sp':
                 self.o('move.l main_stack,sp' if isinstance(s, int) else 'move.l saved_sp,sp'); return 'KK'
             if d in PAIR or s in PAIR: return self.ld16(d, s)
@@ -702,7 +702,7 @@ class Translator:
             self.o('%s #%d,%s' % (dict(bit='btst', set='bset', res='bclr')[o], n, e))
             z = 'D' if o == 'bit' else 'L'
             return z + ('K' if len(self.out) == 1 else 'L')
-        if o in ('ldir', 'lddr'): self.o('jbsr %s' % o); return 'LL'
+        if o in ('ldir', 'lddr'): self.o('bsr %s' % o); return 'LL'
         if o == 'ldi':
             s = self.ea('(hl)')
             self.o('move.b %s,(a4,d2.w)' % s, 'addq.w #1,d3', 'addq.w #1,d2', 'subq.w #1,d1'); return 'LL'

@@ -1,23 +1,19 @@
-# Rygar for the Amiga (OCS): GNU tools for the 68000, fs-uae.
+# Rygar for the Amiga (OCS): vbcc (its kick13 configuration), vasmm68k_mot, vlink, fs-uae.
 # Run `make help` for targets.
 #
 # Common overrides:
 #   DEFS=...   extra C defines: -DSHOW_RATE (or =2), -DTEST_ROUND=n -DTEST_FG=n -DTEST_BG=n
-#   OPT_main=... extra flags for main.c alone, such as -fno-inline-functions: a test disk hardly fits otherwise
-#   CROSS=...  the prefix of the GNU tools
+#   OPT_main=... extra flags for main.c alone, after CFLAGS
 #   FSUAE_ARGS / KICK13
 
-# m68k-linux-gnu (Debian) or m68k-elf (Arch's AUR). The Python tools read it too.
-CROSS ?= $(if $(shell command -v m68k-linux-gnu-gcc),m68k-linux-gnu-,m68k-elf-)
-export CROSS
 PY ?= python3 -I
 KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 
 # The target machine: an A500 with 1MB of chip RAM, Kickstart 1.3.
 FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
 
-CFLAGS = -m68000 -O2 -fno-strict-aliasing -fomit-frame-pointer -ffreestanding -fno-builtin \
-         -fleading-underscore -fno-pic -fno-tree-loop-distribute-patterns -Wall -Isrc
+# -O=895: -O2 without unrolling loops, there is no room for it. -sd: variables by way of a4, see start.s.
+CFLAGS = +kick13 -c99 -cpu=68000 -O=895 -size -sd -no-alias-opt -Isrc
 
 ADF = build/rygar.adf
 OBJ = build/start.o build/main.o build/palettes.o build/audio.o build/sound_data.o
@@ -35,10 +31,10 @@ all: $(ADF)
 $(ROMS):
 	@echo "$@ is missing: put the ROM files of the MAME set rygar in roms/" >&2; exit 1
 
-# Rebuild when DEFS, OPT_main or CROSS changes (make only sees timestamps otherwise).
+# Rebuild when DEFS or OPT_main changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
 	@mkdir -p build
-	@echo '$(CROSS) $(OPT_main) $(DEFS)' | cmp -s - $@ || echo '$(CROSS) $(OPT_main) $(DEFS)' > $@
+	@echo '$(OPT_main) $(DEFS)' | cmp -s - $@ || echo '$(OPT_main) $(DEFS)' > $@
 FORCE:
 
 # ---- Made from the ROMs ----
@@ -65,26 +61,21 @@ build/sound_data.c build/sound_chip.bin &: tools/sounds.py ../tools/sound.py ../
 
 # ---- The program ----
 build/%.o: src/%.c $(wildcard src/*.h) build/defs.stamp
-	$(CROSS)gcc $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
+	vc $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
 
 build/%.o: build/%.c $(wildcard src/*.h) build/defs.stamp
-	$(CROSS)gcc $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
+	vc $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
 
-build/start_gas.s: tools/gas.py src/start.s src/rt.s $(GAME)
+# one source with the game in it: most calls are short ones then
+build/start.o: src/start.s src/rt.s $(GAME)
 	@mkdir -p build
-	$(PY) tools/gas.py $@ $(filter %.s,$^)
+	vasmm68k_mot -quiet -m68000 -nowarn=2047 -Fhunk -Isrc -I../build -o $@ $<
 
-build/start.o: build/start_gas.s
-	$(CROSS)as -m68000 --mri -o $@ $<
+# rygar.sym: the symbols, for mkadf.py and sim.py
+build/rygar.bin build/rygar.sym &: $(OBJ) src/link.ld
+	vlink -brawbin1 -T src/link.ld -symfile build/rygar.sym -M -o build/rygar.bin $(OBJ) > build/rygar.map
 
-build/rygar.elf: $(OBJ) src/link.ld
-	$(CROSS)ld -o $@ $(OBJ) -T src/link.ld
-	$(CROSS)size $@
-
-build/rygar.bin: build/rygar.elf
-	$(CROSS)objcopy -O binary $< $@
-
-$(ADF): tools/mkadf.py tools/gas.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/sound_chip.bin $(ROMS)
+$(ADF): tools/mkadf.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/rygar.sym build/sound_chip.bin $(ROMS)
 	$(PY) tools/mkadf.py ../roms build/rygar.bin src/boot.s $@
 
 # ---- Running and checking ----

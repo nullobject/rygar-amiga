@@ -9,6 +9,12 @@ typedef signed char s8;
 typedef short s16;
 typedef long s32;
 
+/* 16-bit results of the 68000's own division: in C both sides would become 32 bits and go through a library */
+u16 divu(__reg("d0") u32 a, __reg("d1") u16 b) = "\tdivu.w\td1,d0";
+u16 modu(__reg("d0") u32 a, __reg("d1") u16 b) = "\tdivu.w\td1,d0\n\tswap\td0";
+#define DIVU(a, b) divu((u16)(a), b)
+#define MODU(a, b) modu((u16)(a), b)
+
 #define REG(o) (*(volatile u16 *)(0xdff000 + (o)))
 #define REGP(o) (*(volatile u32 *)(0xdff000 + (o)))
 #define CIAA(o) (*(volatile u8 *)(0xbfe001 + ((o) << 8)))
