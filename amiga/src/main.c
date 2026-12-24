@@ -2014,6 +2014,12 @@ static SMALL void texts(void) {
   put_text(0x63de, "FT");               /* its two numbers, which the game puts over it */
 }
 
+/* a line of our own below Tecmo's, while the title screen is up; the game clears it with the rest. @ is the
+ * copyright sign */
+static SMALL void sign_title(void) {
+  if (*(const u32 *)(TEXT_RAM + 0x28a) == 0x46313a20) put_text(0xd2e2, "@ NULLOBJECT (AMIGA OCS) 2026"); /* "F1: " */
+}
+
 static SMALL void inputs(void) {
   static u16 held;
   u16 s = controls(), hit = s & ~held;
@@ -2130,6 +2136,9 @@ int main(void) {
     test_round();
 #endif
     while (due--) { no_sprites = due; game_tick_c(); }
+#ifndef BENCH
+    sign_title();
+#endif
     BENCH_TO(bench_game);
     LOOP_LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */
