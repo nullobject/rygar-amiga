@@ -51,6 +51,13 @@ static u16 pal0[1024];           /* the arcade's palette, 12 bits, as the tiles 
 static u32 pal_shadow[256];      /* the tilemaps' part of its palette memory */
 static u8 text_hides;            /* text covers everything */
 static u8 curtain;               /* lines from the top that black text covers */
+static u8 foot;                  /* and from here to the bottom, LINES if none */
+/* A game and its story begin with the scenery fading in. The colours it ends with are known, so it
+ * is drawn in them at once: HIDDEN, while only text shows, into the clean bitmap alone, and HELD
+ * until the arcade's colours have got there too */
+enum { SHOWN, HELD, HIDDEN };
+static u8 fade_in;
+static u8 whole[2];              /* a screen bitmap has to be made from the clean one, all of it */
 #define SET (7 + 16 * 7 + 16 * 8)
 static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
 static u16 pens[SET];
@@ -115,14 +122,27 @@ static void show_times(void) {
 /* ---- colours ---- */
 
 /* lightness and two hues matter; tools/palettes.py measures the same way */
+static const u16 *near_pens;     /* the pens the last search was in */
 static u16 nearest(u16 c, const u16 *pens, u16 n) {
+  static s16 at[16][3];
+  s16 *q = at[0], l, m, y;
   u16 best = 0, k, bd = 65535;
-  s16 r = c >> 8, g = c >> 4 & 15, b = c & 15;
-  for (k = 0; k < n; k++) {
-    s16 dr = r - (pens[k] >> 8), dg = g - (pens[k] >> 4 & 15), db = b - (pens[k] & 15);
-    s16 l = 2 * dr + 4 * dg + db, m = 3 * (dr - dg), y = 3 * db - dr - 2 * dg;
-    u16 d = (u16)(l * l) + (u16)(m * m) + (u16)(y * y);
-    if (d < bd) { bd = d; best = k; }
+  if (pens != near_pens) {
+    near_pens = pens;
+    for (k = 0; k < (pens == HUD_PENS ? 16 : 8); k++) {
+      s16 r = pens[k] >> 8, g = pens[k] >> 4 & 15, b = pens[k] & 15;
+      at[k][0] = 2 * r + 4 * g + b; at[k][1] = 3 * (r - g); at[k][2] = 3 * b - r - 2 * g;
+    }
+  }
+  { s16 r = c >> 8, g = c >> 4 & 15, b = c & 15; l = 2 * r + 4 * g + b; m = 3 * (r - g); y = 3 * b - r - 2 * g; }
+  for (k = 0; k < n; k++, q += 3) {
+    s16 d = l - q[0];
+    u16 sum = (u16)(d * d);
+    if (sum >= bd) continue;
+    d = m - q[1]; sum += (u16)(d * d);
+    if (sum >= bd) continue;
+    d = y - q[2]; sum += (u16)(d * d);
+    if (sum < bd) { bd = sum; best = k; }
   }
   return best;
 }
@@ -217,8 +237,14 @@ static u16 converted;             /* tiles so far */
 static __attribute__((noinline)) const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h) {
   u16 code = key & 1023, y;
   const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
-  const u32 *t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
+  const u32 *t = (const u32 *)s;
   u8 *d;
+  for (y = 32; y && !*t; y--) t++;
+  if (!y) {                             /* a blank one needs just one colour */
+    static u32 one;
+    one = !l->bg ? 0 : sunny ? spread(7) : bg_pen(row, pal0[0x100]);
+    t = &one;
+  } else t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
   if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code; }
   d = pool;
   pool += 96;
@@ -293,6 +319,7 @@ static void draw_column(layer *l, s16 c) {
   /* into the last bitmap, the clean one of the foreground, and from there to the others */
   for (i = (l->part == c ? l->cells << 5 : 0) | (c & 31); i < 512; i += 32) draw_cell(l, i, c, l->nbuf - 1);
   l->part = NO_PART;
+  if (fade_in == HIDDEN) return;
   for (i = 0; i < l->nbuf - 1; i++) {
     HW;
     u16 off = wrap(c * 2), rows = (u16)(RING - off + ROW - 1) / (u16)ROW;
@@ -340,7 +367,7 @@ static void copy_clean(const rect *r, u16 k, u8 *to) {
   HW;
   const u8 *from = fg.buf[2];
   WAIT_BLIT();
-  HP(0x40) = 0x09f00000UL;
+  HP(0x40) = fade_in == HIDDEN ? 0x01000000UL : 0x09f00000UL; /* zeros while nothing but text shows */
   HP(0x44) = 0xffffffffUL;
   for (; k; k--, r++) {
     u16 off = r->off, rows = r->rows, words = r->words, n = rows, mod = ROW - words * 2;
@@ -436,7 +463,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
       to = c;
       draw_cell(l, k << 5 | (c & 31), c, l->nbuf - 1);
     }
-    if (!l->bg) {
+    if (!l->bg && fade_in != HIDDEN) {
       rect r;
       r.off = wrap((u32)k * (16 * LINE) + from * 2); r.words = to + 1 - from; r.rows = 48;
       copy_clean(&r, 1, l->buf[back]);
@@ -480,6 +507,12 @@ static void wait_blit(void) { HW; WAIT_BLIT(); }
 
 /* what the bobs of this buffer covered */
 static void restore_all(void) {
+  if (whole[back]) {
+    static const rect all = {0, ROW / 2, 768};
+    whole[back] = ndirty[back] = 0;
+    copy_clean(&all, 1, fg.buf[back]);
+    return;
+  }
   copy_clean(dirty[back], ndirty[back], fg.buf[back]);
   ndirty[back] = 0;
 }
@@ -1008,6 +1041,12 @@ static void find_curtain(void) {
   }
   curtain = r * 8;
   text_hides = r == LINES / 8;
+  t = (const u32 *)(TEXT_RAM + 28 * 32);
+  for (foot = LINES; foot > curtain; foot -= 8) {
+    t -= 8;
+    for (k = 0; k < 8 && t[k] == 0x01010101 && !t[k + 256]; k++) ;
+    if (k < 8) break;
+  }
 }
 
 /* marks what changed in the text memory */
@@ -1035,7 +1074,7 @@ static void draw_char(u16 i) {
 #define STRIP (32 * 24)
 static void draw_strips(void) {
   u16 r, c, k;
-  for (r = 5 + (curtain >> 3); r < 28; r++) {
+  for (r = 5 + (curtain >> 3); r < 5 + (foot >> 3); r++) {
     u32 cells = strip_cells[r], todo = strip_new[r];
     u8 *m;
     if (!cells) continue;
@@ -1155,24 +1194,15 @@ static RARE u16 any_bobs(void) {
   return 0;
 }
 
-/* both buffers become like the clean one */
+/* both buffers become like the clean one: the hidden one now, the other once it is off the screen */
 static RARE void clean_buffers(void) {
-  HW;
-  u16 b;
-  for (b = 0; b < 2; b++) {
-    WAIT_BLIT();
-    HP(0x40) = 0x09f00000UL;
-    HP(0x44) = 0xffffffffUL;
-    HP(0x64) = 0;
-    HP(0x50) = (u32)fg.buf[2];
-    HP(0x54) = (u32)fg.buf[b];
-    HR(0x58) = 768 << 6 | ROW / 2;
-    ndirty[b] = npend[b] = 0;
-  }
+  whole[back] = whole[back ^ 1] = 1;
+  npend[0] = npend[1] = 0;
+  restore_all();
 }
 
 static RARE void choose_still(u16 moved) {
-  u16 k, want = noverlay >= 20 && !(*Z80(0xc029) & 1) && !moved && !any_bobs();
+  u16 k, want = fade_in != HIDDEN && noverlay >= 20 && !(*Z80(0xc029) & 1) && !moved && !any_bobs();
   if (want == still) return;
   still = want;
   clean_buffers();
@@ -1284,7 +1314,7 @@ typedef struct { u16 *c, y, kind; } place;
 enum { FG_WRAP, BG_WRAP, SUN_WRAP, SUN_END };
 static place places[2][4];
 static u16 nplaces[2];
-typedef struct { u16 fg_y, bg_y, end[2], sun_end, hides; s16 set; } shape;
+typedef struct { u16 fg_y, bg_y, end[2], sun_end, hides, foot, dark; s16 set; } shape;
 static shape shapes[2];
 
 static void copper_list(void) {
@@ -1312,8 +1342,8 @@ static void copper_list(void) {
     } else c = planes(c, i, at[i]);
   }
   MOVE(0x102, scroll[1] << 4 | scroll[0]);
-  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = curtain; now.set = set;
-  if (now.set != old->set || now.fg_y != old->fg_y || now.bg_y != old->bg_y || now.hides != old->hides
+  now.fg_y = fg.y; now.bg_y = bg.y; now.hides = curtain; now.foot = foot; now.dark = fade_in == HIDDEN; now.set = set;
+  if (now.set != old->set || now.fg_y != old->fg_y || now.bg_y != old->bg_y || now.hides != old->hides || now.foot != old->foot || now.dark != old->dark
       || now.end[0] != old->end[0] || now.end[1] != old->end[1] || now.sun_end != old->sun_end) {
     u16 sun_end = now.sun_end;
     *old = now;
@@ -1324,17 +1354,18 @@ static void copper_list(void) {
       if (y && y < SUN_LINES && y == sun_end) { p->c = c; p->y = y; p++->kind = SUN_WRAP; c += 12; sun_end = SUN_LINES; }
       else if (sun_end && y == SUN_LINES) { p->c = c; p->y = y; p++->kind = SUN_END; c += 12; sun_end = 0; }
       else if (y && y == now.end[1] && !sun_end) { p->c = c; p->y = y; p++->kind = BG_WRAP; c += 12; }
-      if (!y || y == band || y == now.hides) {
+      if (!y || y == band || y == now.hides || y == now.foot) {
         if (y == band) { band += 16; row = (row + 1) & 15; }
-        c = colour_moves(c, pen_moves[row], 8, y < now.hides);
+        c = colour_moves(c, pen_moves[row], 8, now.dark || y < now.hides || y >= now.foot);
       }
-      if (!y || y == fg_band || y == now.hides) {
+      if (!y || y == fg_band || y == now.hides || y == now.foot) {
         if (y == fg_band) { fg_band += 16; fg_row = (fg_row + 1) & 15; }
-        c = colour_moves(c, fg_moves[fg_row], 7, y < now.hides);
+        c = colour_moves(c, fg_moves[fg_row], 7, y < now.hides || y >= now.foot);
       }
       if (!y) { c = wait_line(c, PF_TOP); MOVE(0x100, 0x6600); cop_on[back] = c - 1; }
       next = band < fg_band ? band : fg_band;
       if (now.hides > y && now.hides < next) next = now.hides;
+      if (now.foot > y && now.foot < next) next = now.foot;
       if (now.end[0] > y && now.end[0] < next) next = now.end[0];
       if (sun_end) { if (sun_end < next) next = sun_end; }
       else if (now.end[1] > y && now.end[1] < next) next = now.end[1];
@@ -1357,6 +1388,68 @@ static void copper_list(void) {
 
 /* ---- */
 
+/* the palettes that fade in: of a round, and of the story */
+static const u16 fade_rows[2][4] = {{0x300, 0x210, 0x2e0, 0}, {0x370, 0x3d0, 0, 0}};
+static u8 fade_story, bg_changed;
+static u16 fade_wait;            /* pictures to wait for the black it starts with */
+
+static RARE u16 fades(u16 i) {
+  const u16 *r;
+  for (r = fade_rows[fade_story]; *r; r++) if ((i & 0x3f0) == *r) return 1;
+  return 0;
+}
+
+/* where the arcade's fade is: the brightness of its first palette, and that of the board's
+ * own table, where it ends. 0 if all of them are black */
+static RARE u16 brightness(const u8 *p) {
+  const u16 *r;
+  u16 n = 0, i;
+  for (r = fade_rows[fade_story]; *r; r++)
+    for (i = 2; i < 32; i++) { u8 v = p[*r * 2 + i]; n += (v >> 4) + (v & 15); }
+  return n;
+}
+
+static RARE void follow_fade(s16 want) {
+  static u8 was_game;
+  const u8 *table = (const u8 *)BANKED + 0x6800, *p;
+  u8 game = *Z80(0xc029) & 1 && !(*Z80(0xc02e) & 0x20); /* the demo doesn't fade in */
+  u16 now, i, c;
+  if (fade_in && ((!game && want != 29) || fade_story == game)) { /* that one is over, or was skipped */
+    if (fade_in == HIDDEN) whole[0] = whole[1] = 1;
+    fade_in = SHOWN;
+    for (i = 0; i < 256; i++) pal_shadow[i] = ~pal_shadow[i]; /* all colours are to be looked at again */
+  }
+  i = game && !was_game;                /* a game begins: the black is to come */
+  was_game = game;
+  if (!game && want != 29) return;
+  if (!fade_in) {
+    fade_story = !game;
+    fade_wait = i ? 100 : 0;
+    if (!i && (*(const u32 *)(PALETTE_RAM + fade_rows[fade_story][0] * 2 + 4) || brightness(PALETTE_RAM))) return;
+    fade_in = HIDDEN;
+    whole[0] = whole[1] = 1;
+    nlate = 0;
+    for (i = 0x200; i < 0x400; i++) if (fades(i)) pal0[i] = table[i * 2 + 1] << 4 | (table[i * 2] & 15);
+    for (i = 0; i < 16; i++) for (c = 0; c < 16; c++) tab_bg_ok[i][c] = tab_fg_ok[i][c] = 0;
+    bg_changed = 1;
+  }
+  c = 0x449;
+  if (game) {                           /* the game's own table of what is behind it all */
+    p = Z80(0x5531 + 2 * *Z80((Z80(0xc032)[0] | Z80(0xc032)[1] << 8) + 0x36));
+    c = p[1] << 4 | (p[0] & 15);
+  }
+  if (c != pal0[0x100]) {
+    pal0[0x100] = c;
+    for (i = 0; i < 16; i++) for (c = 0; c < 16; c++) tab_bg_ok[i][c] = 0;
+    bg_changed = 1;
+  }
+  now = brightness(PALETTE_RAM);
+  if (fade_wait) { if (now) { fade_wait--; return; } fade_wait = 0; }
+  i = brightness(table);
+  if (fade_in == HIDDEN && now >= i >> 1) { fade_in = HELD; whole[0] = whole[1] = 1; }
+  if (fade_in == HELD && now >= i) fade_in = SHOWN;
+}
+
 /* The game loads some colours when a round starts. Returns
  * bit 0 if the foreground's changed, bit 1 the background's, and marks the tables. */
 static RARE u16 follow_palette(void) {
@@ -1364,14 +1457,16 @@ static RARE u16 follow_palette(void) {
   const u8 *p = PALETTE_RAM + 0x400;
   u16 n = diff_words(p, (u8 *)pal_shadow, changed, 256), k, r = 0, i;
   u16 c = PALETTE_RAM[0x201] << 4 | (PALETTE_RAM[0x200] & 15);
-  if (c != pal0[0x100]) {               /* what shows where the background is empty */
+  if (!fade_in && c != pal0[0x100]) {               /* what shows where the background is empty */
     pal0[0x100] = c;
     for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
     r = 2;
   }
   for (k = 0; k < n; k++) {
     u16 a = changed[k];
-    pal0[0x200 + (a >> 1)] = p[a + 1] << 4 | (p[a] & 15);
+    c = p[a + 1] << 4 | (p[a] & 15);
+    if ((fade_in && fades(0x200 + (a >> 1))) || c == pal0[0x200 + (a >> 1)]) continue;
+    pal0[0x200 + (a >> 1)] = c;
     if (a < 0x200) { for (i = 0; i < 16; i++) tab_fg_ok[i][a >> 5] = 0; r |= 1; }
     else { for (i = 0; i < 16; i++) tab_bg_ok[i][(a >> 5) - 16] = 0; r |= 2; }
   }
@@ -1399,6 +1494,7 @@ static RARE void change_set(s16 n) {
   set = n;
   sunny = n == 28 || (n < 27 && (n & 3) == 3);
   pens_bob = p = pens;
+  near_pens = 0;
   pens_fg = pens + 7;
   pens_bg = pens_fg + 16 * 7;
   for (i = 0; i < 7; i++) *p++ = set_bob[n * 7 + i];
@@ -1453,22 +1549,34 @@ static void draw(void) {
   static s32 last_x;
   static s16 last_y;
   u8 playing = *Z80(0xc029) & 1 && set >= 0 && !text_hides;
-  u16 redraw = 0, recolour = settled(!(++phase & 7) || !playing);
+  u16 redraw = 0, recolour;
+  static u8 was_hidden;
   s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
   if (want > 27) want = 26;
   if (noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
   if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
-  if (!want && !pal0[0x30f] && pal0[0x100]) want = 28; /* the demo: round 1 at sunset, its day colours blacked out */
+  /* the demo: round 1 at sunset, once its day colours are blacked out */
+  if (!want && *Z80(0xc02e) & 0x20) want = set < 0 || (!pal0[0x30f] && pal0[0x100]) ? 28 : set;
   if (playing && want == set + 1 && want < 27 && !jump) want = set;
-  if (want != set && (!fading || set < 0)) { wait_blit(); change_set(want); redraw = 1; }
+  follow_fade(want);
+  recolour = settled(!(++phase & 7) || !playing);
+  if (want != set && (!fading || set < 0 || fade_in == HIDDEN)) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) {
     flush_tiles();
     if (playing && recolour == 2) { bg.part = NO_PART; again = bg.lo; again_end = bg.hi; recolour = sun_made = 0; }
   }
   if (redraw || recolour) again_end = again - 1;
+  if (bg_changed && !redraw) {          /* the background again out of sight, a few columns at a time */
+    flush_tiles();
+    bg.part = NO_PART;
+    again = bg.lo; again_end = bg.hi;
+    if (!empty(FG_RAM)) recolour |= 1;
+  }
+  bg_changed = 0;
   /* drawing everything takes a while: black out the picture on the screen */
-  if ((redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
-  if (!playing) follow_text_palette();
+  if ((fade_in == HIDDEN ? !was_hidden : redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
+  was_hidden = fade_in == HIDDEN;
+  if (!playing || fade_in) follow_text_palette();
   restore_all();
   late_tiles();
   wait_blit();
