@@ -43,7 +43,7 @@ def fit(col, cnt, k, fixed=()):
     return np.round(cen).astype(int)
 
 
-WALLS = [4, 10]                     # rounds between large plain walls, where rows with
+WALLS = [4, 8, 10, 22]                     # rounds between large plain walls, where rows with
                                     # colours of their own show as stripes
 
 

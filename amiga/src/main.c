@@ -500,9 +500,10 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   }
   if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
   if (l->lo > c1 || l->hi < c0 - 1) { l->lo = c0; l->hi = c0 - 1; }
+  /* there is room for 20 columns: a new one takes the place of the one 20 away */
   while (l->hi < c1) draw_column(l, ++l->hi);
-  while (l->lo > c0) draw_column(l, --l->lo);
   if (l->lo < l->hi - 19) l->lo = l->hi - 19;
+  while (l->lo > c0) draw_column(l, --l->lo);
   if (l->hi > l->lo + 19) l->hi = l->lo + 19;
 }
 
@@ -520,7 +521,11 @@ static void draw_part(layer *l, u16 n) {
   s16 c0 = l->x >> 4, c;
   if (l->left ? l->lo != c0 : l->hi != c0 + 16) return;
   c = l->left ? l->lo - 1 : l->hi + 1;
-  if (l->part != c) { l->part = c; l->cells = 0; }
+  if (l->part != c) {
+    l->part = c; l->cells = 0;
+    if (l->lo < c - 19) l->lo = c - 19; /* what it is drawn over */
+    if (l->hi > c + 19) l->hi = c + 19;
+  }
   for (; n && l->cells < 16; n--) draw_cell(l, l->cells++ << 5 | (c & 31), c, l->nbuf - 1);
   if (l->cells == 16) draw_ahead(l);
 }
