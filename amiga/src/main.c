@@ -1916,6 +1916,21 @@ static void draw(void) {
   } while (spare());
 }
 
+/* Up on the joystick also jumps, for joysticks with one button. As up aims the weapon too, left or right on the
+ * title screen turns that off and on; a second button, Alt and space always jump. The line that shows it goes
+ * into the arcade's text memory, over "1COIN 1PLAY", and the game clears it with the rest of the title */
+static u8 up_only_aims;
+static RARE void title_option(u8 sideways) {
+  static const u8 line[] = "<UP TO JUMP: ON >", off[] = "OFF";
+  static u8 held;
+  u8 *t = TEXT_RAM + 19 * 32 + 7;
+  u16 i;
+  if (*(const u32 *)(TEXT_RAM + 20 * 32 + 10) != 0x31434f49) return; /* "1COI" */
+  if (sideways && !held) up_only_aims ^= 1;
+  held = sideways;
+  for (i = 0; i < 17; i++) { t[i] = up_only_aims && i >= 13 && i < 16 ? off[i - 13] : line[i]; t[i + 0x400] = 0; }
+}
+
 static void inputs(u16 ticks) {
   static u8 pressed, coin, start;
   u16 j = REG(0x0c);
@@ -1924,11 +1939,12 @@ static void inputs(u16 ticks) {
   if (j & 0x200 || key_down[0x4f]) joy |= 1;
   if (j & 2 || key_down[0x4e]) joy |= 2;
   if ((j ^ j << 1) & 2 || key_down[0x4d]) joy |= 4;
-  if ((j ^ j << 1) & 0x200 || key_down[0x4c]) { joy |= 8; but |= 2; }
+  if ((j ^ j << 1) & 0x200 || key_down[0x4c]) { joy |= 8; if (!up_only_aims) but |= 2; }
   if (fire || key_down[0x63]) but |= 1;
   if (!(REG(0x16) & 0x4000) || key_down[0x64] || key_down[0x40]) but |= 2;
   INPUTS[0] = joy;
   INPUTS[1] = but;
+  title_option(joy & 3);
   /* fire on the title screen puts in a coin and starts; so do the keys 5 and 1 */
   if (fire && !pressed && !(*Z80(0xc029) & 1)) { coin = 10; start = 80; }
   pressed = fire;
