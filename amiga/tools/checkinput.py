@@ -7,7 +7,8 @@ usage: checkinput.py romdir [slow]
 Taps in several rhythms, each given as frames down and frames up. `slow` stretches the time the program takes
 (default 1.5), for pictures of 3 frames and more as in a crowded fight. Every push has to be seen.
 """
-import collections, sys
+import os, sys
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 import sim
 
 TAPS = 40
