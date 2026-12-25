@@ -163,11 +163,25 @@ def main():
     for a, b in clips:
         x = adpcm(L, R['adpcm'], a, b)
         loud = np.convolve(np.abs(x), np.ones(200) / 200, 'same'); n = min(len(x), int(np.nonzero(loud > .06 * loud.max())[0].max()) + 200)
-        x = x[:n & ~1]; x[-400:] *= np.linspace(1, 0, 400); x = s8(x / np.abs(x).max() * 127); p, first = 0, len(pieces)
-        while p < len(x):
-            left = len(x) - p; h = max(free, key=lambda h: h[1]); n = min(h[1], left)
-            if 0 < left - n < 340: n = left - 340
-            put(x[p:p + n], h[0]); pieces.append((h[0], n // 2)); h[0] += n; h[1] -= n; p += n
+        # plan the pieces before cutting: a piece under 340 bytes would end before the vertical blank has
+        # named the one after it, and play twice. An end that the holes cannot take that way is made
+        # longer, to two such pieces, or else left off
+        n &= ~1
+        while True:
+            room, plan, left = [h[1] for h in free], [], n
+            while left:
+                i = max(range(len(room)), key=lambda i: room[i]); m = min(room[i], left)
+                if 0 < left - m < 340: m = left - 340
+                if m < 340: break
+                i = min((i for i in range(len(room)) if room[i] >= m), key=lambda i: room[i])  # the waves want the large ones too
+                plan.append((i, m)); room[i] -= m; left -= m
+            if not left: break
+            if left < 340 or sorted(room)[-2] < 340: n -= left
+            else: n += 680 - left
+        x = np.concatenate([x, np.zeros(680)])[:n]; x[-400:] *= np.linspace(1, 0, 400); x = s8(x / np.abs(x).max() * 127); p, first = 0, len(pieces)
+        for i, n in plan:
+            h = free[i]; put(x[p:p + n], h[0]); pieces.append((h[0], n // 2)); h[0] += n; h[1] -= n; p += n
+        assert all(n >= 340 for i, n in plan)
         samples.append((first, len(pieces) - first))
         print('sample %04x: %d bytes in %d pieces' % (a, len(x), len(pieces) - first))
     at.update({i: waves(i, q) for i, q in enumerate(ins) if not q['noisy']})
