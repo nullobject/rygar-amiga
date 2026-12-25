@@ -1778,6 +1778,10 @@ static RARE u16 settled(u16 look) {
   return r;
 }
 
+/* the sprites a round shows, see make_ahead() */
+#define LISTS ((const u8 *)GFX_BG + 0x18280)
+static const u8 *ahead;
+
 static RARE void change_set(s16 n) {
   u16 i, k, *p;
   const u16 *own = rows;                /* the set's rows come after those of the sets before */
@@ -1803,12 +1807,29 @@ static RARE void change_set(s16 n) {
   for (k = 0; k < 16; k++) for (i = 0; i < 8; i++) pen_moves[k][i] = (u32)(i ? 0x190 + i * 2 : 0x180) << 16 | pens_bg[k * 8 + i];
   flush_tiles();
   flush_bobs();
+  ahead = ((const u8 *const *)LISTS)[n];
 }
 
 /* is there time for more? Not in the last 100 lines before the next picture is due */
 static u16 spare(void) {
   u16 gone = vblanks - flip;
   return !gone || (gone == 1 && (REG(0x04) & 1 ? 256 : 0) + (REG(0x06) >> 8) < 210);
+}
+
+/* The first showing of a sprite's image costs up to a third of a picture, so a round's images are made
+ * before they are needed: one a picture, in the time between the game's steps and the vertical blank that
+ * the drawing waits for, if enough of it is left. tools/images.py has each round's list, in the order an
+ * arcade game showed them and with how far the round had scrolled: the pool cannot hold a whole round's, so
+ * they are made a screen ahead */
+static RARE void make_ahead(void) {
+  const u8 *a = ahead;
+  u8 b;
+  if (!a || (b = a[2]) == 0xff || vblanks != flip) return;
+  if (b == 0xfe) { if (a[0] > (u8)(SCROLL[1] + 1)) return; }
+  /* 32 pixels take 180 lines, 16 take 45 */
+  else if (*(volatile u8 *)0xdff005 & 1 || *(volatile u8 *)0xdff006 > (b & 8 ? 125 : 250)) return;
+  ahead = a + 3;
+  if (b != 0xfe) bob(K_SPR, a[0] << 4 | a[1] >> 4, b >> 2 & 3, a[1] & 15, b & 3);
 }
 
 static RARE u16 empty(const u8 *layer) {
@@ -2185,6 +2206,7 @@ int main(void) {
 #endif
     BENCH_TO(bench_game);
     LOOP_LAP();
+    make_ahead();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */
     LOOP_LAP();
     BENCH_FROM();

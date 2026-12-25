@@ -66,6 +66,10 @@ build/palettes.bin: tools/palettes.py $(SAMPLES)
 	@mkdir -p build
 	$(PY) tools/palettes.py ../roms $@
 
+build/images.bin: tools/images.py $(SAMPLES)
+	@mkdir -p build
+	$(PY) tools/images.py ../roms $@
+
 build/palettes.c: tools/packpal.py build/palettes.bin
 	$(PY) tools/packpal.py build/palettes.bin > $@
 
@@ -90,7 +94,7 @@ build/start.o: src/start.s src/rt.s $(GAME) build/defs.stamp
 build/rygar.bin build/rygar.sym &: $(OBJ) src/link.ld
 	vlink -brawbin1 -T src/link.ld -symfile build/rygar.sym -M -o build/rygar.bin $(OBJ) > build/rygar.map
 
-$(ADF) $(HD) &: tools/mkadf.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/rygar.sym build/sound_chip.bin $(ROMS)
+$(ADF) $(HD) &: tools/mkadf.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/rygar.sym build/sound_chip.bin build/images.bin $(ROMS)
 	@mkdir -p build/hd/s
 	@echo sys:rygar > build/hd/s/startup-sequence
 	$(PY) tools/mkadf.py ../roms build/rygar.bin src/boot.s $(ADF) $(HD)

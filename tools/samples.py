@@ -4,7 +4,10 @@
 usage: samples.py romdir [seed]     -> out/samples/rNN.pkl, NN 0-26, 27 for the screens
 28 for the demo, which plays round 1 at sunset, and 29 for the story after the start button;
 tNN.pkl, the temple after round NN: the states until it fills the screen, and those after that,
-in the next round's colours; starts.pkl, the states at which each round's number came up
+in the next round's colours; starts.pkl, the states at which each round's number came up;
+images.pkl, for each round the sprites it showed, in the order they came up: (code, size, colour,
+flips) and how many screens along the round that was, without Rygar's own, which the Amiga has as
+hardware sprites
 
 Plays from round 1 to the end, invincible. It takes some minutes; if it gets stuck in a round,
 try another seed.
@@ -61,6 +64,20 @@ def play(q, out, seed=2):
     x = best = since = until = plan = r = tries = 0
     up, per, last = -9999, 70, int(e.scroll[0]) | int(e.scroll[1]) << 8
     t = 0
+    images, far, was = [{} for _ in range(27)], [0], [0]
+    def look():
+        # how many screens along the round a sprite first came up; 0 while the last round's temple is there
+        r, now = e.peek(0xc104), int(e.scroll[0]) | int(e.scroll[1]) << 8
+        if not images[r]: far[0] = -1 if r else 0
+        if far[0] < 0 and abs(now - was[0]) > 100: far[0] = 0
+        was[0] = now
+        if far[0] >= 0: far[0] = max(far[0], now >> 8)
+        for i, a in enumerate(e.ram[0x2000:0x2800].reshape(-1, 8).tolist()):
+            if not a[0] & 4 or a[4] - ((a[3] & 0x20) << 3) >= 224: continue
+            if i in (48, 49, 50, 56) and not a[3] & 15: continue
+            size = a[2] & 3
+            images[r].setdefault((((a[0] & 0xf0) << 4 | a[1]) & ~((1 << size * 2) - 1), size, a[3] & 15, a[0] & 3), max(far[0], 0))
+    q.each = look
     while True:
         t += 1
         q.poke(0xc0a0, 5)
@@ -97,6 +114,7 @@ def play(q, out, seed=2):
         if plan in (0, 1, 6, 7) and t % per < (8 if plan == 7 else per // 2): k = k + ['jump']
         if plan in (0, 1, 6) and t % 16 < 6: k = k + ['fire']
         q.step(*k)
+    pickle.dump([list(d.items()) for d in images], open(out + '/images.pkl', 'wb'))
     pickle.dump(starts, open(out + '/starts.pkl', 'wb'))
 
 

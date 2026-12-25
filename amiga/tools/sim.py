@@ -40,10 +40,11 @@ class Sim:
         for a, b in ((0x1000, open(BUILD + '/rygar.bin', 'rb').read()), (0x20000, R['banked']), (0x28000, R['fixed'][0x8000:]),
                      (0x30000, R['fixed'][:0x8000]), (0x38000, R['char']), (0x40000, R['fg']), (0x60000, R['bg']), (0x80000, R['spr'])):
             self.mem.w_block(a, bytes(b))
-        s, p = open(BUILD + '/sound_chip.bin', 'rb').read(), 0
-        while p < len(s):
-            a, n = int.from_bytes(s[p:p + 4], 'big'), int.from_bytes(s[p + 4:p + 8], 'big')
-            self.mem.w_block(a, s[p + 8:p + 8 + n]); p += 8 + n
+        for name in 'sound_chip.bin', 'images.bin':
+            s, p = open(BUILD + '/' + name, 'rb').read(), 0
+            while p < len(s):
+                a, n = int.from_bytes(s[p:p + 4], 'big'), int.from_bytes(s[p + 4:p + 8], 'big')
+                self.mem.w_block(a, s[p + 8:p + 8 + n]); p += 8 + n
         self.cpu.w_sr(0x2700); self.cpu.w_sp(0xfe000); self.cpu.w_pc(0x1000)
 
     def read(self, r):
