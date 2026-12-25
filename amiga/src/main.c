@@ -1916,28 +1916,132 @@ static void draw(void) {
   } while (spare());
 }
 
-static void inputs(u16 ticks) {
-  static u8 pressed, coin, start;
-  u16 j = REG(0x0c);
-  u8 joy = 0, but = 0, fire = !(CIAA(0) & 0x80);
-  u16 k;
-  if (j & 0x200 || key_down[0x4f]) joy |= 1;
-  if (j & 2 || key_down[0x4e]) joy |= 2;
-  if ((j ^ j << 1) & 2 || key_down[0x4d]) joy |= 4;
-  if ((j ^ j << 1) & 0x200 || key_down[0x4c]) { joy |= 8; but |= 2; }
-  if (fire || key_down[0x63]) but |= 1;
-  if (!(REG(0x16) & 0x4000) || key_down[0x64] || key_down[0x40]) but |= 2;
-  INPUTS[0] = joy;
-  INPUTS[1] = but;
-  /* fire on the title screen puts in a coin and starts; so do the keys 5 and 1 */
-  if (fire && !pressed && !(*Z80(0xc029) & 1)) { coin = 10; start = 80; }
-  pressed = fire;
-  INPUTS[4] = (coin || key_down[5] ? 8 : 0) | ((start && start < 11) || key_down[1] ? 2 : 0) | (key_down[2] ? 1 : 0);
-  { static const u8 used[6] = {0, 4, 0x40, 0x4c, 0x60, 0x64}; /* four keys each */
-    for (k = 0; k < 6; k++) *(volatile u32 *)(key_down + used[k]) &= 0xfefefefe; } /* pressed since the last time, see start.s */
-  coin = coin > ticks ? coin - ticks : 0;
-  start = start > ticks ? start - ticks : 0;
+#ifndef BENCH /* which plays by itself */
+/* Up on the joystick also jumps, for joysticks with one button. As up aims the weapon too, the options can
+ * turn that off; a second button, Alt and space always jump */
+static u8 up_only_aims;
+enum { SIDEWAYS = 3, UP = 8, FIRE = 16, JUMP = 32, KEY_F1 = 64, KEY_1 = 128, KEY_2 = 256 };
+
+/* what is held, or was pressed since the last time: the arcade's joystick in bits 0 to 3, and the above */
+static SMALL u16 controls(void) {
+  static const u8 used[7] = {0, 4, 0x40, 0x4c, 0x50, 0x60, 0x64}; /* four keys each */
+  u16 j = REG(0x0c), s = 0, k;
+  if (j & 0x200 || key_down[0x4f]) s |= 1;
+  if (j & 2 || key_down[0x4e]) s |= 2;
+  if ((j ^ j << 1) & 2 || key_down[0x4d]) s |= 4;
+  if ((j ^ j << 1) & 0x200 || key_down[0x4c]) s |= UP;
+  if (!(CIAA(0) & 0x80) || key_down[0x63]) s |= FIRE;
+  if (!(REG(0x16) & 0x4000) || key_down[0x64] || key_down[0x40]) s |= JUMP;
+  if (key_down[0x50]) s |= KEY_F1;
+  if (key_down[1]) s |= KEY_1;
+  if (key_down[2]) s |= KEY_2;
+  for (k = 0; k < 7; k++) *(volatile u32 *)(key_down + used[k]) &= 0xfefefefe; /* see start.s */
+  return s;
 }
+
+/* a line of the options, in the arcade's characters: one plane of 32 bytes a row */
+static SMALL void say(u8 *to, const char *t) {
+  u16 y, x;
+  for (; *t; t++, to++) {
+    const u8 *g = GFX_CHAR + (u16)((u8)*t * 32);
+    for (y = 0; y < 8 * 32; y += 32) {
+      u8 v = 0;
+      for (x = 0; x < 4; x++, g++) v = v << 2 | (*g & 0xf0 ? 2 : 0) | (*g & 15 ? 1 : 0);
+      to[y] = v;
+    }
+  }
+}
+
+static SMALL void next_frame(void) { u16 v = vblanks; while (vblanks == v) ; }
+
+/* the options: a screen of its own, in the memory of the sprites' images. The game waits meanwhile */
+#define OPTION_ROWS 11
+#define OPTION_MEM ((u8 *)BOB_POOL_END - OPTION_ROWS * 256 - 256)
+#define OPTION_LINE(row) ((110 + (row) * 8) << 8 | 1), 0xff00
+#define AT(row, col) (OPTION_MEM + (row) * 256 + (col))
+static RARE void show_option(void) { say(AT(3, 8), up_only_aims ? "UP TO JUMP: OFF" : "UP TO JUMP: ON "); }
+static SMALL void options(void) {
+  static const u16 moves[] = {
+    0x92, 0x48, 0x94, 0xc0, 0x8e, TOP << 8 | 0xa1, 0x90, ((PF_BOT + 18) & 255) << 8 | 0xa1, 0x102, 0, 0x108, 0,
+    0xe0, (u32)OPTION_MEM >> 16, 0xe2, (u32)OPTION_MEM & 0xffff, 0x100, 0x0200, 0x180, 0, 0x182, 0xff0,
+    OPTION_LINE(0), 0x100, 0x1200, OPTION_LINE(2), 0x182, 0xfff, OPTION_LINE(5), 0x182, 0x999,
+    OPTION_LINE(OPTION_ROWS), 0x100, 0x0200, 0xffff, 0xfffe };
+  u16 *list = (u16 *)AT(OPTION_ROWS, 0), held = 0xffff, hit, i;
+  u32 *w;
+  flush_bobs();
+  for (w = (u32 *)OPTION_MEM; w < (u32 *)list; ) *w++ = 0;
+  for (i = 0; i < sizeof moves / 2; i++) list[i] = moves[i];
+  say(AT(0, 12), "OPTIONS");
+  say(AT(5, 2), "BUTTON 2 OR SPACE ALSO JUMPS");
+  say(AT(8, 5), "LEFT OR RIGHT: CHANGE");
+  say(AT(10, 5), "F1 OR FIRE:    BACK");
+  show_option();
+  next_frame();
+  REG(0x96) = 0x0020;                   /* no sprites */
+  REGP(0x80) = (u32)list;
+  do {
+    u16 s;
+    next_frame();
+    s = controls();
+    hit = s & ~held;
+    held = s;
+    if (hit & SIDEWAYS) { up_only_aims ^= 1; show_option(); }
+  } while (!(hit & (FIRE | KEY_F1)));
+  next_frame();
+  REGP(0x80) = (u32)copper[back ^ 1];   /* the picture from before */
+  REG(0x96) = 0x8020;
+}
+
+/* No coins here: fire starts a game, and goes on with it when it is over. The arcade program still wants a credit
+ * (C03A) and the start button, and gets them */
+#define CREDITS (*Z80(0xc03a))
+static SMALL u16 attract(void) { return !(*Z80(0xc029) & 1) || *Z80(0xc02e) & 0x20; } /* title, scores, story or demo */
+
+/* until the game is on, about 50 steps, nothing is drawn: it would show the credits and ask for the start button */
+static SMALL void start_game(u16 two) {
+  u16 n;
+  INPUTS[0] = INPUTS[1] = 0;
+  INPUTS[4] = two ? 1 : 2;
+  no_sprites = 1;
+  for (n = 0; n < 300 && attract(); n++) { CREDITS = two ? 2 : 1; game_tick_c(); }
+}
+
+/* the texts about coins. All keep their length */
+static SMALL void put_text(u16 at, const char *t) { u8 *d = Z80(at); while (*t) *d++ = *t++; }
+static SMALL void texts(void) {
+  put_text(0x62e7, "PRESS FIRE ");      /* INSERT COIN on the title screen */
+  put_text(0x6287, "F1: OPTIONS");      /* 1COIN 1PLAY */
+  put_text(0x63de, "FT");               /* its two numbers, which the game puts over it */
+}
+
+/* a line of our own below Tecmo's, while the title screen is up; the game clears it with the rest. @ is the
+ * copyright sign */
+static SMALL void sign_title(void) {
+  if (*(const u32 *)(TEXT_RAM + 0x28a) == 0x46313a20) put_text(0xd2e2, "@ NULLOBJECT (AMIGA OCS) 2026"); /* "F1: " */
+}
+
+static SMALL void inputs(void) {
+  static u16 held;
+  u16 s = controls(), hit = s & ~held;
+  if (hit & KEY_F1) { options(); s = controls(); hit = 0; }
+  held = s;
+  INPUTS[4] = 0;
+  CREDITS = 0;
+  /* INSERT COIN in the demo and below THE END, where nothing can be started yet */
+  put_text(0x5614, attract() ? "PRESS FIRE " : "           ");
+  if (attract()) {
+    if (hit & (FIRE | KEY_1 | KEY_2)) start_game(hit & KEY_2);
+    INPUTS[4] = 0;
+    CREDITS = 0;
+  } else if (hit & (FIRE | KEY_1) && *(const u32 *)(TEXT_RAM + 0x14c) == 0x434f4e54) { /* "CONT" */
+    CREDITS = 1;
+    INPUTS[4] = 3;                      /* either player's */
+  }
+  INPUTS[0] = s & 15;
+  INPUTS[1] = (s & FIRE ? 1 : 0) | (s & JUMP || (s & UP && !up_only_aims) ? 2 : 0);
+}
+
+#endif
 
 #ifdef TEST_ROUND
 /* a disk to test a later round with: round 1 goes on to TEST_ROUND (0 is the first; TEST_FG and
@@ -1998,6 +2102,9 @@ int main(void) {
   bob_start = m;
   INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;
   game_boot();
+#ifndef BENCH
+  texts();
+#endif
   for (i = 0; i < SELF_TEST; i++) game_tick_c();
 
   REG(0x104) = 0x24; REG(0x1fc) = 0; REG(0x34) = 0xff00;
@@ -2017,10 +2124,11 @@ int main(void) {
     if (due > 4) due = 4;
     if (due < 2) due = 2;
     stepped = vblanks;
-    inputs(due);
 #ifdef BENCH
     due = 2;
     bench_inputs();
+#else
+    inputs();
 #endif
     BENCH_FROM();
     LOOP_LAP();
@@ -2028,6 +2136,9 @@ int main(void) {
     test_round();
 #endif
     while (due--) { no_sprites = due; game_tick_c(); }
+#ifndef BENCH
+    sign_title();
+#endif
     BENCH_TO(bench_game);
     LOOP_LAP();
     while (vblanks == flip) ; /* the last picture is up, the other buffer free */

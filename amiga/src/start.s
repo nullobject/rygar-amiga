@@ -35,6 +35,10 @@ level3:	movem.l	d0-d1/a0-a1/a4,-(sp)
 	lea	_SDA_BASE_,a4
 	move.w	#$20,$dff09c
 	addq.w	#1,_vblanks
+	btst	#7,$bfe001			; fire: as if Ctrl had been pressed, so that no short push
+	bne.s	.nofire				; is missed while a picture takes long
+	bset	#0,_key_down+$63
+.nofire:
 	btst	#3,$bfed01			; a key?
 	beq.s	.nokey
 	move.b	$bfec01,d0
