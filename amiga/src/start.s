@@ -6,7 +6,7 @@ GSTACK	equ	$ff000
 
 	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight
 	xdef	read_r,sound_out
-	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
+	xref	_pad_vblank,_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
 
 	section	code,code
 _start:
@@ -35,10 +35,6 @@ level3:	movem.l	d0-d1/a0-a1/a4,-(sp)
 	lea	_SDA_BASE_,a4
 	move.w	#$20,$dff09c
 	addq.w	#1,_vblanks
-	btst	#7,$bfe001			; fire: as if Ctrl had been pressed, so that no short push
-	bne.s	.nofire				; is missed while a picture takes long
-	bset	#0,_key_down+$63
-.nofire:
 	btst	#3,$bfed01			; a key?
 	beq.s	.nokey
 	move.b	$bfec01,d0
@@ -51,18 +47,17 @@ level3:	movem.l	d0-d1/a0-a1/a4,-(sp)
 	lea	_key_down,a0
 	not.b	d0
 	and.b	#$80,d0
-	beq.s	.up
-	addq.b	#1,d0				; bit 0 stays until inputs() has seen it
 	move.b	d0,(a0,d1.w)
-	bra.s	.sent
-.up:	and.b	#1,(a0,d1.w)
-.sent:
 	move.b	$dff006,d1
 	add.b	#3,d1
 .hold:	cmp.b	$dff006,d1
 	bne.s	.hold
 	bclr	#6,$bfee01
-.nokey:	jsr	_audio_vblank
+.nokey:
+	ifnd	BENCH
+	jsr	_pad_vblank			; after the key: what is held in this frame, for a step of the game
+	endc
+	jsr	_audio_vblank
 	movem.l	(sp)+,d0-d1/a0-a1/a4
 	rte
 

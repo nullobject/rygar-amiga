@@ -1922,10 +1922,9 @@ static void draw(void) {
 static u8 up_jumps;
 enum { SIDEWAYS = 3, UP = 8, FIRE = 16, JUMP = 32, KEY_F1 = 64, KEY_1 = 128, KEY_2 = 256 };
 
-/* what is held, or was pressed since the last time: the arcade's joystick in bits 0 to 3, and the above */
+/* what is held now: the arcade's joystick in bits 0 to 3, and the above */
 static SMALL u16 controls(void) {
-  static const u8 used[7] = {0, 4, 0x40, 0x4c, 0x50, 0x60, 0x64}; /* four keys each */
-  u16 j = REG(0x0c), s = 0, k;
+  u16 j = REG(0x0c), s = 0;
   if (j & 0x200 || key_down[0x4f]) s |= 1;
   if (j & 2 || key_down[0x4e]) s |= 2;
   if ((j ^ j << 1) & 2 || key_down[0x4d]) s |= 4;
@@ -1935,9 +1934,15 @@ static SMALL u16 controls(void) {
   if (key_down[0x50]) s |= KEY_F1;
   if (key_down[1]) s |= KEY_1;
   if (key_down[2]) s |= KEY_2;
-  for (k = 0; k < 7; k++) *(volatile u32 *)(key_down + used[k]) &= 0xfefefefe; /* see start.s */
   return s;
 }
+
+/* The controls of the last 16 frames, kept by the interrupt. A picture takes 2 to 4 frames and as many steps of the
+ * game: each step gets the controls of the next frame (see pad()), so the game sees every push and every release,
+ * as it would at the arcade's rate. Read once a picture, a release between two quick pushes was lost, and the
+ * second push with it */
+static volatile u16 pads[16];
+void pad_vblank(void) { pads[vblanks & 15] = controls(); }
 
 /* a line of the options, in the arcade's characters: one plane of 32 bytes a row */
 static SMALL void say(u8 *to, const char *t) {
@@ -2020,11 +2025,14 @@ static SMALL void sign_title(void) {
   if (*(const u32 *)(TEXT_RAM + 0x28a) == 0x46313a20) put_text(0xd2e2, "@ NULLOBJECT (AMIGA OCS) 2026"); /* "F1: " */
 }
 
-static SMALL void inputs(void) {
+/* once a picture, before its steps: `last` is the frame of the last one, `due` how many there are */
+static SMALL void inputs(u16 last, u16 due) {
   static u16 held;
-  u16 s = controls(), hit = s & ~held;
-  if (hit & KEY_F1) { options(); s = controls(); hit = 0; }
-  held = s;
+  u16 s = 0, hit;
+  while (due--) s |= pads[(u16)(last - due) & 15];
+  hit = s & ~held;
+  held = pads[last & 15];
+  if (hit & KEY_F1) { options(); held = controls(); hit = 0; }
   INPUTS[4] = 0;
   CREDITS = 0;
   /* INSERT COIN in the demo and below THE END, where nothing can be started yet */
@@ -2037,6 +2045,20 @@ static SMALL void inputs(void) {
     CREDITS = 1;
     INPUTS[4] = 3;                      /* either player's */
   }
+}
+
+/* Before each step: the frame after the one that the last step got. When pictures take more frames than they
+ * have steps, frames that say the same as the one before are left out, so no push or release is. `now` is the
+ * last frame there is, `left` the steps to come before the next picture */
+static SMALL void pad(u16 now, u16 left) {
+  static u16 at, was;
+  u16 s;
+  if ((u16)(now - at) > 8) at = now - 8;
+  do {
+    if (at != now) at++;
+    s = pads[at & 15];
+  } while (s == was && (u16)(now - at) > left);
+  was = s;
   INPUTS[0] = s & 15;
   INPUTS[1] = (s & FIRE ? 1 : 0) | (s & JUMP || (s & UP && up_jumps) ? 2 : 0);
 }
@@ -2120,22 +2142,28 @@ int main(void) {
   for (;;) {
     /* the game runs at 50 steps a second whatever the drawing takes */
     static u16 stepped;
-    u16 due = vblanks - stepped;
+    u16 now = vblanks, due = now - stepped; /* read once: a frame may end in between */
     if (due > 4) due = 4;
     if (due < 2) due = 2;
-    stepped = vblanks;
+    stepped = now;
 #ifdef BENCH
     due = 2;
     bench_inputs();
 #else
-    inputs();
+    inputs(stepped, due);
 #endif
     BENCH_FROM();
     LOOP_LAP();
 #ifdef TEST_ROUND
     test_round();
 #endif
-    while (due--) { no_sprites = due; game_tick_c(); }
+    while (due--) {
+      no_sprites = due;
+#ifndef BENCH
+      pad(stepped, due);
+#endif
+      game_tick_c();
+    }
 #ifndef BENCH
     sign_title();
 #endif

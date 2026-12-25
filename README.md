@@ -24,6 +24,7 @@ from them (listings, translated code, graphics, disks) stay out of the repositor
 | `amiga/tools/sim.py` | runs the Amiga program on a bare 68000: pictures next to the arcade's, profiles |
 | `amiga/tools/bench.py` | times crowded fights on the emulated A500, in a game that plays the same every time; compares the speed of two versions, or with `--pictures` what they draw |
 | `amiga/tools/checksound.py` | the Amiga's sound next to the arcade's: same notes at the same ticks, or WAV files |
+| `amiga/tools/checkinput.py` | taps fire and jump on the simulated Amiga and counts the pushes that reach the game |
 | `tools/mockup.py` | the arcade picture within OCS colour limits |
 
 ## Checking the translation
@@ -46,7 +47,7 @@ uses the type as an index elsewhere; the two sides then differ in how they crash
     make            # build/rygar.adf, a boot floppy, and build/hd/rygar, a program for a hard drive
     make run        # and start it in fs-uae from a hard drive
     make run-adf    # or from the floppy
-    make check      # compare the translated program and the sound with the arcade's
+    make check      # compare the translated program and the sound with the arcade's, and check the controls
     make help       # all targets
 
 The first build takes about six minutes: it plays the whole game for the palettes. Later ones
