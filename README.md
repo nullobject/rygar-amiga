@@ -79,9 +79,9 @@ the sources that m68k-amigaos-gcc uses, all in the home folder (needs a C++ comp
 It boots on an A500 with 1 MB of chip memory. Joystick in port 2, or cursor keys, Ctrl (throw) and Alt or space (jump).
 There are no coins: fire starts a game, and continues one while the countdown runs. 2 starts a game for two.
 
-F1 opens the options, also during a game, which waits meanwhile. Up jumps as well, for joysticks with one button;
-turn that off and up only aims and climbs, and a second button (pin 9), Alt or space jumps. The setting lasts until
-the Amiga is turned off or reset.
+Up only aims and climbs; a second button (pin 9), Alt or space jumps. For joysticks with one button, the options can
+make up jump as well. F1 opens them, also during a game, which waits meanwhile. The setting lasts until the Amiga is
+turned off or reset.
 
 ## Display
 

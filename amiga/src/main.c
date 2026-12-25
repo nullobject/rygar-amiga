@@ -1917,9 +1917,9 @@ static void draw(void) {
 }
 
 #ifndef BENCH /* which plays by itself */
-/* Up on the joystick also jumps, for joysticks with one button. As up aims the weapon too, the options can
- * turn that off; a second button, Alt and space always jump */
-static u8 up_only_aims;
+/* A second button, Alt and space jump. The options can make up on the joystick jump too, for joysticks with one
+ * button; it's off at first, as up also aims the weapon */
+static u8 up_jumps;
 enum { SIDEWAYS = 3, UP = 8, FIRE = 16, JUMP = 32, KEY_F1 = 64, KEY_1 = 128, KEY_2 = 256 };
 
 /* what is held, or was pressed since the last time: the arcade's joystick in bits 0 to 3, and the above */
@@ -1959,7 +1959,7 @@ static SMALL void next_frame(void) { u16 v = vblanks; while (vblanks == v) ; }
 #define OPTION_MEM ((u8 *)BOB_POOL_END - OPTION_ROWS * 256 - 256)
 #define OPTION_LINE(row) ((110 + (row) * 8) << 8 | 1), 0xff00
 #define AT(row, col) (OPTION_MEM + (row) * 256 + (col))
-static RARE void show_option(void) { say(AT(3, 8), up_only_aims ? "UP TO JUMP: OFF" : "UP TO JUMP: ON "); }
+static RARE void show_option(void) { say(AT(3, 8), up_jumps ? "UP TO JUMP: ON " : "UP TO JUMP: OFF"); }
 static SMALL void options(void) {
   static const u16 moves[] = {
     0x92, 0x48, 0x94, 0xc0, 0x8e, TOP << 8 | 0xa1, 0x90, ((PF_BOT + 18) & 255) << 8 | 0xa1, 0x102, 0, 0x108, 0,
@@ -1972,7 +1972,7 @@ static SMALL void options(void) {
   for (w = (u32 *)OPTION_MEM; w < (u32 *)list; ) *w++ = 0;
   for (i = 0; i < sizeof moves / 2; i++) list[i] = moves[i];
   say(AT(0, 12), "OPTIONS");
-  say(AT(5, 2), "BUTTON 2 OR SPACE ALSO JUMPS");
+  say(AT(5, 4), "BUTTON 2 OR SPACE JUMPS");
   say(AT(8, 5), "LEFT OR RIGHT: CHANGE");
   say(AT(10, 5), "F1 OR FIRE:    BACK");
   show_option();
@@ -1985,7 +1985,7 @@ static SMALL void options(void) {
     s = controls();
     hit = s & ~held;
     held = s;
-    if (hit & SIDEWAYS) { up_only_aims ^= 1; show_option(); }
+    if (hit & SIDEWAYS) { up_jumps ^= 1; show_option(); }
   } while (!(hit & (FIRE | KEY_F1)));
   next_frame();
   REGP(0x80) = (u32)copper[back ^ 1];   /* the picture from before */
@@ -2038,7 +2038,7 @@ static SMALL void inputs(void) {
     INPUTS[4] = 3;                      /* either player's */
   }
   INPUTS[0] = s & 15;
-  INPUTS[1] = (s & FIRE ? 1 : 0) | (s & JUMP || (s & UP && !up_only_aims) ? 2 : 0);
+  INPUTS[1] = (s & FIRE ? 1 : 0) | (s & JUMP || (s & UP && up_jumps) ? 2 : 0);
 }
 
 #endif
