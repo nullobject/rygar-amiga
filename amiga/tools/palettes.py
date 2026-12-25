@@ -47,6 +47,9 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
                                     # their own show as stripes: all rows get the same
 
 
+TIE = 4                             # how much such rows matter against their own colours
+
+
 def fit_front(rows, others, pull):
     """7 colours for each row. rows: a histogram of 4096 colours for each; others, the same
     for bobs and for text, with their weights; pull, how much rows keep to a pen's mean. Returns the pens' usual colours, the rows'"""
@@ -64,12 +67,24 @@ def fit_front(rows, others, pull):
             z = np.zeros((len(k), 16))
             z[np.arange(len(k)), r] = w[k, r]
             col.append(c[k]); use.append(z)
+            # the same colour in two neighbouring rows, as in a tree's trunk: [item, item, weight]
+            at = {(a, b): i for i, (a, b) in enumerate(zip(k, r))}
+            ties = np.array([(i, at[a, b + 1 & 15], min(w[a, b], w[a, b + 1 & 15])) for (a, b), i in at.items() if (a, b + 1 & 15) in at] or np.zeros((0, 3)))
         else:                           # they can turn up in any row
             col.append(c); use.append(w + t[i, None] ** .5 * .004)
     ntiles = len(col[0]) if big else 0
     col, use = np.vstack(col), np.vstack(use)
+    rowof = use[:ntiles].argmax(1)
+    if not ntiles: ties = np.zeros((0, 3))
     tot = use.sum(1)
     cost = lambda cen: sum(dist(col, cen[r]) * use[:, r:r + 1] for r in range(16))
+    if pull > 100: ties = ties[:0]      # all rows are the same there
+    tx, ty, tw = ties[:, 0].astype(int), ties[:, 1].astype(int), ties[:, 2] * TIE
+    apart = lambda a, b: (((a - b) @ M) ** 2).sum(-1)
+    def tied(cen, d, pen):              # d and what it costs a colour not to look as it does next door
+        d, shown = d.copy(), cen[rowof, pen[:ntiles]]
+        for x, y in (tx, ty), (ty, tx): np.add.at(d, x, apart(cen[rowof[x]], shown[y][:, None]) * tw[:, None])
+        return d
     best, rng = None, np.random.default_rng(1)
     for t in range(24):
         cen, far = [], np.full(len(col), 1e9)
@@ -79,9 +94,10 @@ def fit_front(rows, others, pull):
             k = p.argmax() if t == 0 else rng.choice(len(col), p=p / p.sum())
             cen.append(col[k]); far = np.minimum(far, dist(col, col[k:k + 1])[:, 0])
         cen = np.repeat(np.array(cen)[None], 16, 0)
-        last = 1e99
+        last, pen = 1e99, None
         for _ in range(40):
             d = cost(cen)
+            if pen is not None: d = tied(cen, d, pen)
             pen, c = d.argmin(1), d.min(1).sum()
             if c > last * .9999: break
             last = c
@@ -90,10 +106,17 @@ def fit_front(rows, others, pull):
                 n, a = q.sum(0), q.T @ col
                 if n.sum():
                     k = n.sum() * pull
-                    cen[:, j] = (a + k * a.sum(0) / n.sum()) / (n + k)[:, None]
+                    # rows that share colours pull at each other's pen, so that those look the same in both
+                    L = np.diag(n + k)
+                    for i in np.nonzero((pen[tx] == j) & (pen[ty] == j))[0]:
+                        x, y, w = rowof[tx[i]], rowof[ty[i]], tw[i]
+                        L[x, x] += w; L[y, y] += w; L[x, y] -= w; L[y, x] -= w
+                    cen[:, j] = np.linalg.solve(L, a + k * a.sum(0) / n.sum())
         cen = np.round(cen)
         d = cost(cen)
-        if best is None or d.min(1).sum() < best[0]: best = d.min(1).sum(), cen, d.argmin(1)
+        pen = d.argmin(1)
+        c = d.min(1).sum() + (apart(cen[rowof[tx], pen[tx]], cen[rowof[ty], pen[ty]]) * tw).sum()
+        if best is None or c < best[0]: best = c, cen, pen
     _, cen, pen = best
     usual = cen.mean(0)
     for j in range(7):
@@ -195,10 +218,11 @@ def main():
     for r in range(30):
         S, ends = samples(r)
         best = None
-        for more in ([], ends[::2], ends) if ends else ([],):   # last the scenery: the sky is its
+        # the temples are on show for seconds only, but a round's colours can leave them in stripes
+        for more in ([], ends[::2], ends, ends * 3, ends * 6) if ends else ([],):   # last the scenery: the sky is its
             h = []
             c = colours(e, r, more + S, h)
-            bad = error(e, r, S[::3], *c[1:]) * .75 + error(e, r, ends[::2], *c[1:]) * .25
+            bad = error(e, r, S[::3], *c[1:]) * .6 + error(e, r, ends[::2], *c[1:]) * .4
             if best is None or bad < best[0]: best = bad, c, h, len(more)
         usual, front, back = best[1]
         hud += best[2]
