@@ -301,8 +301,11 @@ _blit_sprites:
 	sub.w	d5,d0
 	move.w	8(a0),d1
 	sub.w	d5,d1
-	move.w	(a0),d5
-	lea	(a1,d5.w),a0
+	move.w	(a0),d5				; the mask comes after the image's lines
+	move.w	d3,a0
+	lsl.w	d5,d3
+	lea	(a1,d3.w),a2
+	move.w	a0,d3
 	lsl.w	#6,d3
 	or.w	d2,d3
 	move.w	d4,d5
@@ -321,7 +324,7 @@ _blit_sprites:
 	move.w	d0,$66(a6)
 	move.l	a3,$48(a6)
 	move.l	a1,$4c(a6)
-	move.l	a0,$50(a6)
+	move.l	a2,$50(a6)
 	move.l	a3,$54(a6)
 	move.w	d3,$58(a6)
 .in:	dbra	d7,.sprite

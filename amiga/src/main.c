@@ -842,6 +842,13 @@ static u32 hard_key[NHARD];
 static u32 *hard_ptr[NHARD];
 
 static u8 *strip[28];            /* a row of text as one bob, or 0: see draw_strips */
+/* The pool is too small for all the images of a round, and when it is full all are made again, each making a
+ * picture late. So the rows of text, 1.5K each, come from its top and go when no text is left; the images of the
+ * sprites from its start */
+static u8 *strip_low;
+#define STRIPS_KEPT ((u8 *)BOB_POOL_END - 4 * 1536) /* room that stays free for the three rows of PLAYER 1 */
+static u32 *hard_free[4];        /* strips of Rygar from before their table was full, by size: each begins with
+                                  * the address of the next */
 /* entries of the sprite list, the half that says which image, and four times the number of its
  * bob: most stay the same from picture to picture */
 static struct seen { u32 key[SLOTS]; u16 bob[SLOTS]; } seen_bobs;
@@ -852,15 +859,26 @@ static u16 pair_lines[2][4];
 static RARE void flush_bobs(void) {
   u16 i;
   WAIT_BLIT();                          /* as in flush_tiles() */
-  for (i = 0; i < 4; i++) pair_has[0][i] = pair_has[1][i] = 0;
+  for (i = 0; i < 4; i++) { pair_has[0][i] = pair_has[1][i] = 0; hard_free[i] = 0; }
   for (i = 0; i < 28; i++) strip[i] = 0;
   for (i = 0; i < NBOB; i++) bob_key[i] = 0;
   for (i = 0; i < NHARD; i++) hard_key[i] = 0;
   for (i = 0; i < SLOTS; i++) seen_bobs.key[i] = 0;
   bob_pool = bob_start;
+  strip_low = (u8 *)BOB_POOL_END;
 }
 
-static void bob_room(u32 n) { if (bob_pool + n > (u8 *)BOB_POOL_END) flush_bobs(); }
+/* for a sprite's image, and for a row of text */
+/* how far the sprites' images may go: below the rows of text there is room for 16 characters by themselves */
+#define BOB_TOP (strip_low - 1536 < STRIPS_KEPT ? strip_low - 1536 : STRIPS_KEPT)
+static void bob_room(u32 n) { if (bob_pool + n > BOB_TOP) flush_bobs(); }
+
+static RARE void no_strips(void) {
+  u16 i;
+  WAIT_BLIT();
+  for (i = 0; i < 28; i++) strip[i] = 0;
+  strip_low = (u8 *)BOB_POOL_END;
+}
 
 /* two pixels at once, for the sprites' colours */
 static u32 *pair_tab[16];        /* 256 each, in chip memory */
@@ -891,7 +909,7 @@ static RARE void measure(const u8 *mask, u16 size, u16 bpr, box *r) {
     if (any) { if (first == lines) first = y; last = y; }
     m += row;
   }
-  if (!used) { r->h = 0; return; }
+  if (!used) { *(u32 *)r = 0; return; }
   for (x = 0; !(used >> x & 1); x++) ;
   for (y = x; used >> y; y++) ;
   r->x = x; r->w = y - x; r->y = first; r->h = last + 1 - first;
@@ -904,7 +922,7 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
     if (!bob_key[h]) {
       u16 tiles = 1 << size, x, y, k, bpr = size ? tiles : 2, half = MULU(24 << size, bpr), row = MULU(bpr, 24);
       u8 *d;
-      if (bob_pool + 2 * (u32)half > (u8 *)BOB_POOL_END || n > NBOB - 64) { flush_bobs(); h = code & (NBOB - 1); }
+      if (bob_pool + 2 * (u32)half > (kind == K_TEXT ? strip_low : BOB_TOP) || n > NBOB - 64) { flush_bobs(); h = (h - n) & (NBOB - 1); } /* where it was looked for first */
       d = bob_pool;
       bob_pool += 2 * half;
       bob_key[h] = key;
@@ -928,7 +946,18 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
         }
       }
       measure(d + half, size, bpr, &bob_box[h]);
-      bob_ptr[h] = d + MULU(bob_box[h].y, row >> 3) + bob_box[h].x * 2; /* from the first line and word with something in them */
+      {
+        /* only the lines with something in them are kept, and the mask right after them: most images are
+         * lower than their frame */
+        const box *z = &bob_box[h];
+        u16 line = row >> 3, used = MULU(z->h, line), skip = MULU(z->y, line);
+        if (used < half) {
+          if (skip) copy_longs((u32 *)d, (const u32 *)(d + skip), (used + 3) >> 2);
+          copy_longs((u32 *)(d + used), (const u32 *)(d + half + skip), (used + 3) >> 2);
+          bob_pool = d + 2 * used;
+        }
+        bob_ptr[h] = d + z->x * 2;        /* from the first word with something in it */
+      }
       return h;
     }
     h = (h + 1) & (NBOB - 1);
@@ -990,7 +1019,7 @@ static NOINLINE void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 
 static RARE void draw_bob(u16 which, u16 size, s16 x, s16 y) {
   const box *z = &bob_box[which];
   u16 sh = size ? size : 1;
-  if (z->h) draw_image(bob_ptr[which], sh, (u16)(24 << size) << sh, z->w, z->h, x + (z->x << 4), y + z->y);
+  if (z->h) draw_image(bob_ptr[which], sh, (u16)(z->h * 3) << sh, z->w, z->h, x + (z->x << 4), y + z->y);
 }
 
 /* ---- the sprites ---- */
@@ -1006,15 +1035,24 @@ static const u32 *hard_strip(u16 code, u16 size, u16 flip, u16 strip) {
   u16 *a, *b;
   for (n = 0; hard_key[h] != key; n++) {
     if (!hard_key[h]) goto make;
-    if (n > 20) { flush_bobs(); break; }
+    if (n > 20) {                       /* the table is full: all go, but not the other sprites' images */
+      for (k = 0; k < NHARD; k++) if (hard_key[k]) {
+        u16 z = hard_key[k] >> 20 & 3;
+        *(u32 **)hard_ptr[k] = hard_free[z];
+        hard_free[z] = hard_ptr[k];
+        hard_key[k] = 0;
+      }
+      for (k = 0; k < 4; k++) pair_has[0][k] = pair_has[1][k] = 0;
+      break;
+    }
     h = (h + 1) & (NHARD - 1);
   }
   if (hard_key[h]) return hard_ptr[h];
 make:
-  bob_room(lines * 8);
-  a = (u16 *)bob_pool;
+  a = (u16 *)hard_free[size];
+  if (a) hard_free[size] = *(u32 **)a;
+  else { bob_room(lines * 8); a = (u16 *)bob_pool; bob_pool += lines * 8; }
   b = a + lines * 2;
-  bob_pool += lines * 8;
   hard_key[h] = key;
   hard_ptr[h] = (u32 *)a;
   for (ty = 0; ty < tiles; ty++) {
@@ -1064,7 +1102,7 @@ static NOINLINE void hard_sprite(u16 code, u16 size, u16 flip, s16 x, s16 y) {
  * the last picture had too, and leaves the rest to slow_sprite() */
 struct quick {
   struct seen *seen; u8 **ptr; const box *boxes; const u16 *lines; u8 *to;
-  s16 top; u16 fine, down, ring, half[4], bytes[4];
+  s16 top; u16 fine, down, ring, shift[4], bytes[4]; /* a line of all planes is 3 << shift bytes */
   rect *rects; u16 *nrects; s16 bottom;
 };
 extern void blit_sprites(const struct quick *q, const u8 **list, u32 n);
@@ -1114,7 +1152,7 @@ static NOINLINE void sprites(void) {
   }
   {
     struct quick q = {&seen_bobs, bob_ptr, bob_box, line_off, fg.buf[back],
-                      FIRST + curtain, (u16)fg.x & 15, fg.y - FIRST, ring_x + 2, {48, 96, 384, 1536}, {2, 2, 4, 8},
+                      FIRST + curtain, (u16)fg.x & 15, fg.y - FIRST, ring_x + 2, {1, 1, 2, 3}, {2, 2, 4, 8},
                       BACK(dirty), &ndirty[back], FIRST + LINES};
     n = sprite_list(SPRITE_RAM + SLOTS * 8, SLOTS, list);
     blit_sprites(&q, list, n);
@@ -1297,9 +1335,11 @@ static void draw_strips(void) {
     u8 *m;
     if (!cells) { strip_rows &= ~(1UL << r); continue; }
     if (!strip[r]) {
-      bob_room(2 * STRIP);
-      strip[r] = bob_pool;
-      bob_pool += 2 * STRIP;
+      if (bob_pool + 4 * STRIP > strip_low) { /* no room: each character by itself, rather than no sprites' images */
+        for (c = 1; c < 31; c++) if (cells >> c & 1) draw_char(r << 5 | c);
+        continue;
+      }
+      strip[r] = strip_low -= 2 * STRIP;
       { u32 *q = (u32 *)strip[r]; for (k = 2 * STRIP / 32; k; k--, q += 8) q[0] = q[1] = q[2] = q[3] = q[4] = q[5] = q[6] = q[7] = 0; }
       todo = cells;
     }
@@ -1408,7 +1448,8 @@ static void text(u16 redraw) {
     overlay_rows = 0;
   }
   if (still) draw_pending();
-  else if (!text_hides && noverlay) draw_strips();
+  else if (!noverlay) { if (strip_low != (u8 *)BOB_POOL_END) no_strips(); }
+  else if (!text_hides) draw_strips();
 }
 
 static RARE u16 any_bobs(void) {
@@ -1450,7 +1491,10 @@ static RARE void follow_text_palette(void) {
     }
   }
   if (!any) return;
-  flush_bobs();
+  /* only the text is in other colours now: the sprites' images stay, or all of them would be made again after
+   * every life lost. A key of 1 is never found, and its entry stays taken */
+  for (i = 0; i < 28; i++) strip_new[i] = strip_cells[i];
+  for (i = 0; i < NBOB; i++) if (bob_key[i] >> 24 == (0x80 | K_TEXT)) bob_key[i] = 1;
   if (still) for (k = 0; k < noverlay; k++) if (any >> (TEXT_RAM[overlay[k] + 0x400] >> 4) & 1) pend_cell(overlay[k]);
 }
 
