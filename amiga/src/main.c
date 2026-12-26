@@ -612,7 +612,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
         if (l->bg) bg_drawn = 1; else fg_drawn = 1;
       } else draw_cell(l, k << 5 | (c & 31), c);
     }
-    if (!l->bg && fade_in != HIDDEN) {
+    if (!l->bg && fade_in != HIDDEN && !unseen) {
       rect r;
       r.off = wrap(MULU(k, 16 * LINE) + from * 2); r.words = to + 1 - from; r.rows = 48;
       copy_clean(&r, 1, l->buf[back]);
@@ -1870,7 +1870,8 @@ static void draw(void) {
   unseen = jump && fade_in != HIDDEN && cop_on[back ^ 1];
   if (unseen) {
     u16 *c;
-    for (c = cop_field[back ^ 1]; *c != 0x8a; c += 2) if ((*c & 0xfff0) == 0x190) c[1] = 0; /* not the HUD's */
+    for (c = cop_field[back ^ 1]; *c != 0x8a; c += 2)
+      if ((*c & 0xfff0) == 0x190 || *c == 0x180) c[1] = 0; /* not the HUD's */
     shapes[back ^ 1].set = -2;          /* that list has to be made again */
   }
   else if (fade_in != HIDDEN && (redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
