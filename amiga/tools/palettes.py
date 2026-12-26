@@ -48,6 +48,7 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
 
 
 TIE = 150                             # how much such rows matter against their own colours
+BOBS = .5, .2                       # how much the bobs matter against the tiles: the better of these
 
 
 def fit_front(rows, others, pull):
@@ -163,7 +164,7 @@ def samples(r):
 TOP, BOT = 24, 208                  # the lines between the HUD's
 
 
-def colours(e, r, S, hud):
+def colours(e, r, S, hud, bobs=BOBS[0]):
     """a set for the states S; the HUD's colours go to hud"""
     front, rows, yy = np.zeros((3, 16, 4096)), [[] for _ in range(16)], np.arange(224)
     for s in S:
@@ -182,7 +183,7 @@ def colours(e, r, S, hud):
             if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
         if r < 27: hud.append(np.vstack([pal[full[:TOP]].reshape(-1, 3), pal[full[BOT:]].reshape(-1, 3)]))
     if r in WALLS: usual, front = fit_front(front[0], [(front[1], .2), (front[2], .06)], 1e4)
-    else: usual, front = fit_front(front[0], [(front[1], .5), (front[2], .15)], .15 if r == 28 else .04)
+    else: usual, front = fit_front(front[0], [(front[1], bobs), (front[2], .15)], .15 if r == 28 else .04)
     if r in WALLS: rows = [sum(rows, [])] * 16
     if r in SUN:                        # pen 7 is the empty background's alone
         sky = pal[256]
@@ -195,11 +196,12 @@ def colours(e, r, S, hud):
     return usual, front, back
 
 
+FLAT = 1                            # two shades side by side that come out as one, as in a bush without its shading
 SEAM = 16                           # a colour that changes from one row to the next, against one that is only wrong
 
 
-def error(e, r, S, front, back):
-    """how far the states' scenery is from the arcade's in these colours"""
+def error(e, r, S, front, back, usual=None):
+    """how far the states' scenery is from the arcade's in these colours; with usual, the bobs too"""
     total = n = 0
     for s in S:
         e.restore(s)
@@ -211,6 +213,14 @@ def error(e, r, S, front, back):
             k = (y + 16 + int(e.scroll[2])) >> 4 & 15
             for px, c in ((full[y][m], front[k]), (bg[y][rest], back[(y + 16 + int(e.scroll[5])) >> 4 & 15])):
                 if len(px): total += dist(pal[px], c).min(1).sum()
+            if FLAT and m.any():
+                q = pal[full[y]]
+                pen = dist(q, front[k]).argmin(1)
+                same = m[1:] & m[:-1] & (pen[1:] == pen[:-1]) & (full[y][1:] != full[y][:-1])
+                total += (((q[1:][same] - q[:-1][same]) @ M) ** 2).sum() * FLAT
+            if usual is not None and b[y].any():
+                q = pal[full[y][b[y]]]
+                total += (((q - front[k][dist(q, usual).argmin(1)]) @ M) ** 2).sum()
             if y > TOP and k != (y + 15 + int(e.scroll[2])) >> 4 & 15:
                 m = m & f[y - 1] & (full[y] == full[y - 1])     # as a tree's trunk goes on
                 if m.any():
@@ -230,13 +240,14 @@ def main():
         best = None
         # the temples are on show for seconds only, but a round's colours can leave them in stripes
         for more in ([], ends[::2], ends, ends * 3, ends * 6) if ends else ([],):   # last the scenery: the sky is its
-            h = []
-            c = colours(e, r, more + S, h)
-            bad = error(e, r, S[::3], *c[1:]) * .6 + error(e, r, ends[::2], *c[1:]) * .4
-            if best is None or bad < best[0]: best = bad, c, h, len(more)
+            for bobs in BOBS if r not in WALLS else BOBS[:1]:
+                h = []
+                c = colours(e, r, more + S, h, bobs)
+                bad = error(e, r, S[::3], *c[1:], c[0]) * .75 + error(e, r, ends[::2], *c[1:], c[0]) * .25
+                if best is None or bad < best[0]: best = bad, c, h, len(more), bobs
         usual, front, back = best[1]
         hud += best[2]
-        print('set %d: error %.0f with %d of the temples' % (r, best[0] / 1000, best[3]), flush=True)
+        print('set %d: error %.0f with %d of the temples, bobs %s' % (r, best[0] / 1000, best[3], best[4] if ends else ''), flush=True)
         out.append(np.vstack([usual, front.reshape(-1, 3)] + back))
         if len(sys.argv) > 3 and len(S) > 3:
             e.restore(S[len(S) * 2 // 3])
