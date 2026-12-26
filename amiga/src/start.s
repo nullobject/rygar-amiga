@@ -4,7 +4,7 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight,_eight2
 	xdef	read_r,sound_out
 	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
 
@@ -121,6 +121,32 @@ _eight:	move.l	a2,-(sp)
 	two	or
 	add.l	d0,d0
 	two	or
+	move.l	(sp)+,a2
+	rts
+
+; u32 eight2(a0 const u8 *s, a1 const u32 *t): the same, but every other pixel by the table after t
+two2	macro
+	moveq	#0,d1
+	move.b	(a0)+,d1
+	add.w	d1,d1
+	add.w	d1,d1
+	move.w	d1,a2
+	lsr.w	#4,d1
+	and.w	#$3c,d1
+	\1.l	(a1,d1.w),d0
+	add.l	d0,d0
+	move.w	a2,d1
+	and.w	#$3c,d1
+	or.l	64(a1,d1.w),d0
+	endm
+_eight2:	move.l	a2,-(sp)
+	two2	move
+	add.l	d0,d0
+	two2	or
+	add.l	d0,d0
+	two2	or
+	add.l	d0,d0
+	two2	or
 	move.l	(sp)+,a2
 	rts
 
