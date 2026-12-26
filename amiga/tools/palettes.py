@@ -51,7 +51,7 @@ TIE = 150                             # how much such rows matter against their 
 BOBS = .5, .2                       # how much the bobs matter against the tiles: the better of these
 
 
-def fit_front(rows, others, pull):
+def fit_front(rows, others, pull, seed=1):
     """7 colours for each row. rows: a histogram of 4096 colours for each; others, the same
     for bobs and for text, with their weights; pull, how much rows keep to a pen's mean. Returns the pens' usual colours, the rows'"""
     col, use = [], []                   # things that need a pen, and how much in each row
@@ -86,7 +86,7 @@ def fit_front(rows, others, pull):
         d, shown = d.copy(), cen[rowof, pen[:ntiles]]
         for x, y in (tx, ty), (ty, tx): np.add.at(d, x, apart(cen[rowof[x]], shown[y][:, None]) * tw[:, None])
         return d
-    best, rng = None, np.random.default_rng(1)
+    best, rng = None, np.random.default_rng(seed)
     for t in range(24):
         cen, far = [], np.full(len(col), 1e9)
         for _ in range(7):
@@ -164,7 +164,7 @@ def samples(r):
 TOP, BOT = 24, 208                  # the lines between the HUD's
 
 
-def colours(e, r, S, hud, bobs=BOBS[0]):
+def colours(e, r, S, hud, bobs=BOBS[0], seed=1):
     """a set for the states S; the HUD's colours go to hud"""
     front, rows, yy = np.zeros((3, 16, 4096)), [[] for _ in range(16)], np.arange(224)
     for s in S:
@@ -182,8 +182,8 @@ def colours(e, r, S, hud, bobs=BOBS[0]):
             m = (row == k) & (yy >= TOP) & (yy < BOT)
             if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
         if r < 27: hud.append(np.vstack([pal[full[:TOP]].reshape(-1, 3), pal[full[BOT:]].reshape(-1, 3)]))
-    if r in WALLS: usual, front = fit_front(front[0], [(front[1], .2), (front[2], .06)], 1e4)
-    else: usual, front = fit_front(front[0], [(front[1], bobs), (front[2], .15)], .15 if r == 28 else .04)
+    if r in WALLS: usual, front = fit_front(front[0], [(front[1], .2), (front[2], .06)], 1e4, seed)
+    else: usual, front = fit_front(front[0], [(front[1], bobs), (front[2], .15)], .15 if r == 28 else .04, seed)
     if r in WALLS: rows = [sum(rows, [])] * 16
     if r in SUN:                        # pen 7 is the empty background's alone
         sky = pal[256]
@@ -238,13 +238,16 @@ def main():
     for r in range(30):
         S, ends = samples(r)
         best = None
-        # the temples are on show for seconds only, but a round's colours can leave them in stripes
-        for more in ([], ends[::2], ends, ends * 3, ends * 6) if ends else ([],):   # last the scenery: the sky is its
+        # Fitted a few ways, and the one kept whose scenery is nearest the arcade's and keeps most of its shading.
+        # The temples are on show for seconds only and the bobs are not counted: chosen by eye from candidates
+        # of rounds 1 to 3, this is the measure that agreed.
+        for more in ([], ends * 3) if ends else ([],):  # last the scenery: the sky is its
             for bobs in BOBS if r not in WALLS else BOBS[:1]:
-                h = []
-                c = colours(e, r, more + S, h, bobs)
-                bad = error(e, r, S[::3], *c[1:], c[0]) * .75 + error(e, r, ends[::2], *c[1:], c[0]) * .25
-                if best is None or bad < best[0]: best = bad, c, h, len(more), bobs
+                for seed in (1, 2) if r < 27 else (1,):
+                    h = []
+                    c = colours(e, r, more + S, h, bobs, seed)
+                    bad = error(e, r, S[::2], *c[1:]) * .9 + error(e, r, ends[::2], *c[1:]) * .1
+                    if best is None or bad < best[0]: best = bad, c, h, len(more), bobs
         usual, front, back = best[1]
         hud += best[2]
         print('set %d: error %.0f with %d of the temples, bobs %s' % (r, best[0] / 1000, best[3], best[4] if ends else ''), flush=True)
