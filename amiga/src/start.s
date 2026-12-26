@@ -6,7 +6,10 @@ GSTACK	equ	$ff000
 
 	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight
 	xdef	read_r,sound_out
-	xref	_pad_vblank,_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
+	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
+	ifnd	BENCH
+	xref	_pad_vblank
+	endc
 
 	section	code,code
 _start:
