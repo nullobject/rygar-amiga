@@ -402,6 +402,11 @@ static void draw_cell(layer *l, u16 i, s16 c) {
 static u8 sun_stale;              /* the background changed under the sun */
 static s16 sun_lo[2], sun_hi[2]; /* the columns its buffers have */
 
+/* The game jumped to other scenery, which takes most of a second to draw: the picture on the screen stays as it
+ * is meanwhile, rather than black. At the end of a round both show the same temple. The foreground goes into its
+ * clean bitmap only, and from there to the others once it is whole (see draw) */
+static u8 unseen;
+
 #define NO_PART 0x7fff
 static void draw_column(layer *l, s16 c) {
   u16 i, sb;
@@ -410,7 +415,7 @@ static void draw_column(layer *l, s16 c) {
   /* into the last bitmap, the clean one of the foreground, and from there to the others */
   for (i = (l->part == c ? l->cells << 5 : 0) | (c & 31); i < 512; i += 32) draw_cell(l, i, c);
   l->part = NO_PART;
-  if (fade_in == HIDDEN) return;
+  if (fade_in == HIDDEN || unseen) return;
   for (i = 0; i < l->nbuf - 1; i++) {
     HW;
     u16 off = wrap(c * 2), rows = DIVU(RING - off + ROW - 1, ROW);
@@ -607,7 +612,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
         if (l->bg) bg_drawn = 1; else fg_drawn = 1;
       } else draw_cell(l, k << 5 | (c & 31), c);
     }
-    if (!l->bg && fade_in != HIDDEN) {
+    if (!l->bg && fade_in != HIDDEN && !unseen) {
       rect r;
       r.off = wrap(MULU(k, 16 * LINE) + from * 2); r.words = to + 1 - from; r.rows = 48;
       copy_clean(&r, 1, l->buf[back]);
@@ -1860,8 +1865,16 @@ static void draw(void) {
     if (!empty(FG_RAM)) recolour |= 1;
   }
   bg_changed = 0;
-  /* drawing everything takes a while: black out the picture on the screen */
-  if (fade_in != HIDDEN && (redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
+  /* drawing everything takes a while: black out the picture on the screen. After a jump only the background,
+   * which has one bitmap and is drawn in it: its colours */
+  unseen = jump && fade_in != HIDDEN && cop_on[back ^ 1];
+  if (unseen) {
+    u16 *c;
+    for (c = cop_field[back ^ 1]; *c != 0x8a; c += 2)
+      if ((*c & 0xfff0) == 0x190 || *c == 0x180) c[1] = 0; /* not the HUD's */
+    shapes[back ^ 1].set = -2;          /* that list has to be made again */
+  }
+  else if (fade_in != HIDDEN && (redraw || recolour) && cop_on[back ^ 1]) *cop_on[back ^ 1] = 0x0200;
   was_hidden = fade_in == HIDDEN;
   if (!playing || fade_in) follow_text_palette();
   if (!first && !redraw) {              /* as update_layer() and text() will ask for */
@@ -1876,6 +1889,7 @@ static void draw(void) {
   if (!first) {
     update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
     update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
+    if (unseen) { unseen = 0; clean_buffers(); }
     recolour_some();
   }
   if (bg_drawn) { bg_drawn = 0; wait_blit(); repeat_start(bg.buf[0], RING); }
