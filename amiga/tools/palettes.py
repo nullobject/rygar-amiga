@@ -47,7 +47,7 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
                                     # their own show as stripes: all rows get the same
 
 
-TIE = 4                             # how much such rows matter against their own colours
+TIE = 150                             # how much such rows matter against their own colours
 
 
 def fit_front(rows, others, pull):
@@ -195,6 +195,9 @@ def colours(e, r, S, hud):
     return usual, front, back
 
 
+SEAM = 16                           # a colour that changes from one row to the next, against one that is only wrong
+
+
 def error(e, r, S, front, back):
     """how far the states' scenery is from the arcade's in these colours"""
     total = n = 0
@@ -205,8 +208,15 @@ def error(e, r, S, front, back):
         n += 1
         for y in range(TOP, BOT):
             m, rest = f[y], ~(f | b | t)[y]
-            for px, c in ((full[y][m], front[(y + 16 + int(e.scroll[2])) >> 4 & 15]), (bg[y][rest], back[(y + 16 + int(e.scroll[5])) >> 4 & 15])):
+            k = (y + 16 + int(e.scroll[2])) >> 4 & 15
+            for px, c in ((full[y][m], front[k]), (bg[y][rest], back[(y + 16 + int(e.scroll[5])) >> 4 & 15])):
                 if len(px): total += dist(pal[px], c).min(1).sum()
+            if y > TOP and k != (y + 15 + int(e.scroll[2])) >> 4 & 15:
+                m = m & f[y - 1] & (full[y] == full[y - 1])     # as a tree's trunk goes on
+                if m.any():
+                    q = pal[full[y][m]]
+                    a, b2 = front[k][dist(q, front[k]).argmin(1)], front[k - 1 & 15][dist(q, front[k - 1 & 15]).argmin(1)]
+                    total += (((a - b2) @ M) ** 2).sum() * SEAM
     return total / max(n, 1)
 
 
