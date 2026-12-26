@@ -2,9 +2,15 @@
 """The Amiga palettes: for each 16-line row of a round's tilemaps 7 colours for the
 foreground and 8 for the background; and the 16 of the HUD.
 
-Bobs and text cross the rows and keep their pens, so all rows' palettes for the front are
-made together: a pen has much the same colour everywhere if bobs use it, and otherwise what
-the row's tiles need.
+Bobs and text cross the rows and keep their pens, while tall scenery (tree trunks,
+waterfalls, temples) crosses row boundaries too. Foreground pens are therefore split by
+role: 6 steady pens shared by bobs, text and vertical structures (identical in every row,
+so trunks and temples stay seam-free and bobs never shift colour across rows), plus 1
+scenery-only copper pen per row (for canopy, bushes, water and ground accents).
+
+The scenery-only slot in `usual` duplicates pen 0 so main.c's strict-< nearest() never
+assigns a bob or text pixel to it. Rounds in WALLS and text-only screens use all 7 pens
+as steady pens.
 
 usage: palettes.py romdir out.bin [preview.png]
 
@@ -44,95 +50,18 @@ def fit(col, cnt, k, fixed=()):
 
 
 WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where rows with colours of
-                                    # their own show as stripes: all rows get the same
+                                    # their own show as stripes: all 7 pens stay steady
+SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
+TOP, BOT = 24, 208                  # the lines between the HUD's
 
-
-TIE = 150                             # how much such rows matter against their own colours
-BOBS = .5, .2                       # how much the bobs matter against the tiles: the better of these
-
-
-def fit_front(rows, others, pull, seed=1):
-    """7 colours for each row. rows: a histogram of 4096 colours for each; others, the same
-    for bobs and for text, with their weights; pull, how much rows keep to a pen's mean. Returns the pens' usual colours, the rows'"""
-    col, use = [], []                   # things that need a pen, and how much in each row
-    big = rows.sum()
-    for h, weight in [(rows, 1)] + others:
-        if not h.sum(): continue
-        h = h * (weight if h is rows else weight * big / h.sum()) if big else h
-        t = h.sum(0)
-        i = np.nonzero(t)[0]
-        c = np.stack([i >> 8, i >> 4 & 15, i & 15], 1).astype(float)
-        w = (h[:, i] / t[i] ** .5).T    # small but distinct colours should survive
-        if h.shape == rows.shape and len(col) == 0 and big:
-            k, r = np.nonzero(w)
-            z = np.zeros((len(k), 16))
-            z[np.arange(len(k)), r] = w[k, r]
-            col.append(c[k]); use.append(z)
-            # the same colour in two neighbouring rows, as in a tree's trunk: [item, item, weight]
-            at = {(a, b): i for i, (a, b) in enumerate(zip(k, r))}
-            ties = np.array([(i, at[a, b + 1 & 15], min(w[a, b], w[a, b + 1 & 15])) for (a, b), i in at.items() if (a, b + 1 & 15) in at] or np.zeros((0, 3)))
-        else:                           # they can turn up in any row
-            col.append(c); use.append(w + t[i, None] ** .5 * .004)
-    ntiles = len(col[0]) if big else 0
-    col, use = np.vstack(col), np.vstack(use)
-    rowof = use[:ntiles].argmax(1)
-    if not ntiles: ties = np.zeros((0, 3))
-    tot = use.sum(1)
-    cost = lambda cen: sum(dist(col, cen[r]) * use[:, r:r + 1] for r in range(16))
-    if pull > 100: ties = ties[:0]      # all rows are the same there
-    tx, ty, tw = ties[:, 0].astype(int), ties[:, 1].astype(int), ties[:, 2] * TIE
-    apart = lambda a, b: (((a - b) @ M) ** 2).sum(-1)
-    def tied(cen, d, pen):              # d and what it costs a colour not to look as it does next door
-        d, shown = d.copy(), cen[rowof, pen[:ntiles]]
-        for x, y in (tx, ty), (ty, tx): np.add.at(d, x, apart(cen[rowof[x]], shown[y][:, None]) * tw[:, None])
-        return d
-    best, rng = None, np.random.default_rng(seed)
-    for t in range(24):
-        cen, far = [], np.full(len(col), 1e9)
-        for _ in range(7):
-            p = far * tot
-            if not p.sum(): p = tot
-            k = p.argmax() if t == 0 else rng.choice(len(col), p=p / p.sum())
-            cen.append(col[k]); far = np.minimum(far, dist(col, col[k:k + 1])[:, 0])
-        cen = np.repeat(np.array(cen)[None], 16, 0)
-        last, pen = 1e99, None
-        for _ in range(40):
-            d = cost(cen)
-            if pen is not None: d = tied(cen, d, pen)
-            pen, c = d.argmin(1), d.min(1).sum()
-            if c > last * .9999: break
-            last = c
-            for j in range(7):
-                q = use * (pen == j)[:, None]
-                n, a = q.sum(0), q.T @ col
-                if n.sum():
-                    k = n.sum() * pull
-                    # rows that share colours pull at each other's pen, so that those look the same in both
-                    L = np.diag(n + k)
-                    for i in np.nonzero((pen[tx] == j) & (pen[ty] == j))[0]:
-                        x, y, w = rowof[tx[i]], rowof[ty[i]], tw[i]
-                        L[x, x] += w; L[y, y] += w; L[x, y] -= w; L[y, x] -= w
-                    cen[:, j] = np.linalg.solve(L, a + k * a.sum(0) / n.sum())
-        cen = np.round(cen)
-        d = cost(cen)
-        pen = d.argmin(1)
-        c = d.min(1).sum() + (apart(cen[rowof[tx], pen[tx]], cen[rowof[ty], pen[ty]]) * tw).sum()
-        if best is None or c < best[0]: best = c, cen, pen
-    _, cen, pen = best
-    usual = cen.mean(0)
-    for j in range(7):
-        m = pen == j
-        m[:ntiles] = False
-        if m.any(): usual[j] = (col[m] * tot[m, None]).sum(0) / tot[m].sum()
-    return np.round(usual).astype(int), cen.astype(int)
+BOB_WT = .80                        # weight of enemies against foreground tiles
+SEAM_WT = 14.0                      # penalty for a foreground colour changing across a row boundary
+FLAT_WT = 1.6                       # penalty for adjacent foreground shades collapsing to one pen
 
 
 def count(px):
     u, n = np.unique(px.reshape(-1, 3).astype(int) @ [256, 16, 1], return_counts=True)
     return np.stack([u >> 8, u >> 4 & 15, u & 15], 1), n.astype(float)
-
-
-SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
 
 
 def layers(e, sun=False):
@@ -161,32 +90,372 @@ def samples(r):
     return S, ends
 
 
-TOP, BOT = 24, 208                  # the lines between the HUD's
+def global_bobs(e):
+    """game-wide colour histograms per sprite palette (1..15) for cross-round consistency"""
+    gpal = np.zeros((16, 4096))
+    for r in range(27):
+        S, _ = samples(r)
+        for st in S[::4]:
+            e.restore(st)
+            pal, full, _, _, b, _ = layers(e, r in SUN)
+            if not pal.any(): continue
+            b[:TOP] = b[BOT:] = False
+            if b.any():
+                code = pal[full[b]] @ [256, 16, 1]
+                sp = full[b] >> 4
+                for p in np.unique(sp):
+                    if p < 16: gpal[p] += np.bincount(code[sp == p], minlength=4096)
+    return gpal
 
 
-def colours(e, r, S, hud, bobs=BOBS[0], seed=1):
-    """a set for the states S; the HUD's colours go to hud"""
-    front, rows, yy = np.zeros((3, 16, 4096)), [[] for _ in range(16)], np.arange(224)
-    for s in S:
-        e.restore(s)
-        pal, full, bg, f, b, t = layers(e, r in SUN)
-        if not pal.any(): continue
-        f[:TOP] = f[BOT:] = b[:TOP] = b[BOT:] = t[:TOP] = t[BOT:] = False
-        code, frow = pal[full] @ [256, 16, 1], (yy + 16 + int(e.scroll[2])) >> 4 & 15
-        for h, m in zip(front, (f, b, t)):
-            for k in range(16):
-                m1 = m[frow == k]
-                h[k] += np.bincount(code[frow == k][m1], minlength=4096)
-        row = (yy + 16 + int(e.scroll[5])) >> 4 & 15
+def collect(e, r, S, ends, hud):
+    """gather per-row foreground histograms, per-sprite-palette enemy histograms, text,
+    vertical boundary seam counts, adjacent foreground colour pairs, and background rows"""
+    fg_row = np.zeros((16, 4096))
+    bob_pal = np.zeros((16, 4096))
+    txt_all = np.zeros(4096)
+    seam_adj = np.zeros((16, 4096))
+    flat_d = [{} for _ in range(16)]
+    bg_rows = [[] for _ in range(16)]
+    yy = np.arange(224)
+    sky = np.zeros(3, int)
+
+    def add_states(states, do_fg=True, do_bg=False, do_flat=False, seam_scale=1.0):
+        nonlocal sky
+        for st in states:
+            e.restore(st)
+            pal, full, bg, f, b, t = layers(e, r in SUN)
+            if not pal.any(): continue
+            sky = pal[256]
+            f[:TOP] = f[BOT:] = b[:TOP] = b[BOT:] = t[:TOP] = t[BOT:] = False
+            code = pal[full] @ [256, 16, 1]
+            frow = (yy + 16 + int(e.scroll[2])) >> 4 & 15
+            if do_fg:
+                for k in range(16):
+                    mk = frow == k
+                    fg_row[k] += np.bincount(code[mk][f[mk]], minlength=4096)
+                if b.any():
+                    b_idx, b_code = full[b], code[b]
+                    sp = b_idx >> 4
+                    for p in np.unique(sp):
+                        if p < 16: bob_pal[p] += np.bincount(b_code[sp == p], minlength=4096)
+                if t.any():
+                    txt_all[:] += np.bincount(code[t], minlength=4096)
+            if seam_scale:
+                for y in range(TOP + 1, BOT):
+                    k = int(frow[y])
+                    if k != int(frow[y - 1]):
+                        sm = f[y] & f[y - 1] & (full[y] == full[y - 1])
+                        if sm.any(): seam_adj[k] += np.bincount(code[y][sm], minlength=4096) * seam_scale
+            if do_flat:
+                for y in range(TOP, BOT):
+                    k = int(frow[y])
+                    m = f[y, 1:] & f[y, :-1] & (code[y, 1:] != code[y, :-1])
+                    if m.any():
+                        a, b2 = code[y, :-1][m], code[y, 1:][m]
+                        keys = np.minimum(a, b2) * 4096 + np.maximum(a, b2)
+                        u, cnt = np.unique(keys, return_counts=True)
+                        d = flat_d[k]
+                        for kv, cv in zip(u, cnt): d[int(kv)] = d.get(int(kv), 0) + int(cv)
+            if do_bg:
+                brow = (yy + 16 + int(e.scroll[5])) >> 4 & 15
+                for k in range(16):
+                    m = (brow == k) & (yy >= TOP) & (yy < BOT)
+                    if m.any(): bg_rows[k].append(pal[bg[m]].reshape(-1, 3))
+                if r < 27: hud.append(np.vstack([pal[full[:TOP]].reshape(-1, 3), pal[full[BOT:]].reshape(-1, 3)]))
+
+    add_states(S, do_fg=True, do_bg=True, do_flat=True, seam_scale=1.0)
+    if ends:
+        # Temples contribute lightly to fg colours so they don't drown out round scenery (e.g. waterfalls),
+        # but heavily to vertical seam adjacency so temples come out free of horizontal bands.
+        add_states(ends[::2], do_fg=True, do_bg=False, do_flat=False, seam_scale=1.0)
+        add_states(ends, do_fg=False, do_bg=False, do_flat=False, seam_scale=2.0)
+
+    flat_pairs = []
+    for k in range(16):
+        if flat_d[k]:
+            keys = np.array(list(flat_d[k].keys()), dtype=np.int64)
+            cnts = np.array(list(flat_d[k].values()), dtype=float)
+            a, b2 = keys // 4096, keys % 4096
+            ca = np.stack([a >> 8, a >> 4 & 15, a & 15], 1).astype(float)
+            cb = np.stack([b2 >> 8, b2 >> 4 & 15, b2 & 15], 1).astype(float)
+            d2 = (((ca - cb) @ M) ** 2).sum(1)
+            flat_pairs.append((ca, cb, cnts, d2))
+        else:
+            flat_pairs.append((np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0), np.zeros(0)))
+    return fg_row, bob_pal, txt_all, seam_adj, flat_pairs, bg_rows, sky
+
+
+def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, seed=1):
+    """Jointly fit n_fixed steady pens (enemies, text, vertical structures) and n_flex = 7 - n_fixed
+    scenery-only per-row copper pens via alternating optimization with exact Viterbi DP for flex."""
+    n_flex = 7 - n_fixed
+
+    # Enemy weights: equalize active sprite palettes, anchor 20% to game-wide palette,
+    # and mix per-colour compressed weights with direct per-palette weights so small
+    # high-contrast palettes (like red bosses in brown caves) hold their hue in the M-step.
+    bob_raw, bob_pal_eq, active_pals = np.zeros(4096), np.zeros(4096), []
+    for p in range(1, 16):
+        ptot = bob_pal[p].sum()
+        if ptot < 50: continue
+        loc = bob_pal[p] / ptot
+        glob = gpal[p] / max(gpal[p].sum(), 1.0)
+        mix = .8 * loc + .2 * glob if gpal[p].sum() > 0 else loc
+        bob_raw += mix * (ptot ** .25)
+        if ptot >= 250: bob_pal_eq += mix
+        pi = np.nonzero(bob_pal[p] > 0)[0]
+        active_pals.append((np.stack([pi >> 8, pi >> 4 & 15, pi & 15], 1).astype(float), bob_pal[p, pi] / ptot))
+
+    bob_w = np.zeros(4096)
+    nz_b = bob_raw > 0
+    if nz_b.any():
+        bob_w[nz_b] = bob_raw[nz_b] ** .4
+        bob_w /= bob_w.sum()
+        if bob_pal_eq.sum() > 0:
+            bob_w = .55 * bob_w + .45 * (bob_pal_eq / bob_pal_eq.sum())
+
+    txt_w = np.zeros(4096)
+    if txt_all.sum() > 0:
+        nz_t = txt_all > 0
+        txt_w[nz_t] = txt_all[nz_t] ** .5
+        txt_w /= txt_w.sum()
+
+    fg_tot = fg_row.sum(0)
+    fg_w = np.zeros((16, 4096))
+    nz_fg = fg_tot > 0
+    if nz_fg.any():
+        fg_w[:, nz_fg] = fg_row[:, nz_fg] / (fg_tot[nz_fg] ** .5)
+        fg_norm = fg_w.sum()
+        fg_w /= fg_norm
+    else:
+        fg_norm = 1.0
+
+    # Text-only screens (title, high scores, story): fit all 7 steady pens directly to text/bobs,
+    # keeping pure black exact whenever black text/curtain is present.
+    if not nz_fg.any():
+        comb = txt_w + bob_w
+        idx = np.nonzero(comb > 0)[0]
+        if not len(idx): return np.zeros((7, 3), int), np.zeros((16, 7, 3), int)
+        col = np.stack([idx >> 8, idx >> 4 & 15, idx & 15], 1).astype(float)
+        pin = [(0, 0, 0)] if comb[0] > 0 else ()
+        fixed = fit(col, comb[idx] * 1e6, 7, pin)
+        return fixed, np.repeat(fixed[None], 16, 0)
+
+    seam_w = np.zeros((16, 4096))
+    nz_s = (seam_adj > 0) & (fg_tot[None, :] > 0)
+    if nz_s.any():
+        seam_w[nz_s] = (seam_adj[nz_s] / (np.broadcast_to(fg_tot, (16, 4096))[nz_s] ** .5)) / fg_norm * 16.0 * SEAM_WT
+
+    flat_tot = sum(fp[2].sum() for fp in flat_pairs) or 1.0
+    flat_items = []
+    for k in range(16):
+        ca, cb, cnt, d2 = flat_pairs[k]
+        if len(ca) and FLAT_WT > 0:
+            top = np.argsort(-(cnt * d2))[:80]
+            flat_items.append((ca[top], cb[top], cnt[top] / flat_tot * FLAT_WT * d2[top]))
+        else:
+            flat_items.append((np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0)))
+
+    bob_idx = np.nonzero(bob_w > 0)[0]
+    bob_col = np.stack([bob_idx >> 8, bob_idx >> 4 & 15, bob_idx & 15], 1).astype(float)
+    bob_wt = bob_w[bob_idx] * BOB_WT
+
+    txt_idx = np.nonzero(txt_w > 0)[0]
+    txt_col = np.stack([txt_idx >> 8, txt_idx >> 4 & 15, txt_idx & 15], 1).astype(float)
+    txt_wt = txt_w[txt_idx] * .12
+
+    steady_col = np.vstack([bob_col, txt_col]) if len(txt_col) else bob_col
+    steady_wt = np.concatenate([bob_wt, txt_wt]) if len(txt_wt) else bob_wt
+
+    row_items = []
+    for k in range(16):
+        idx = np.nonzero(fg_w[k] > 0)[0]
+        c = np.stack([idx >> 8, idx >> 4 & 15, idx & 15], 1).astype(float) if len(idx) else np.zeros((0, 3))
+        row_items.append((c, fg_w[k, idx]))
+
+    seam_items = []
+    for k in range(16):
+        idx = np.nonzero(seam_w[k] > 0)[0]
+        if len(idx):
+            c = np.stack([idx >> 8, idx >> 4 & 15, idx & 15], 1).astype(float)
+            seam_items.append(((k - 1) & 15, k, c, seam_w[k, idx]))
+    seam_map = {(ka, kb): (c, w) for ka, kb, c, w in seam_items}
+
+    all_w = fg_w.sum(0) + bob_w * BOB_WT + txt_w * .12
+    all_idx = np.nonzero(all_w > 0)[0]
+    all_col = np.stack([all_idx >> 8, all_idx >> 4 & 15, all_idx & 15], 1).astype(float)
+    all_wt = all_w[all_idx]
+
+    apart = lambda a, b: (((a - b) @ M) ** 2).sum(-1)
+
+    def flat_cost_row(k, pk):
+        ca, cb, fw = flat_items[k]
+        if not len(ca): return 0.0
+        return fw[dist(ca, pk).argmin(1) == dist(cb, pk).argmin(1)].sum()
+
+    def pal_protection(fixed):
+        if not active_pals: return 0.0
+        per = [(dist(pc, fixed).min(1) * pw).sum() for pc, pw in active_pals]
+        return .22 * (sum(per) / len(per)) + .18 * max(per)
+
+    def eval_trial(fixed, flex):
+        err = (dist(steady_col, fixed).min(1) * steady_wt).sum() if len(steady_col) else 0.0
+        fg_e = fl_e = sm_e = 0.0
         for k in range(16):
-            m = (row == k) & (yy >= TOP) & (yy < BOT)
-            if m.any(): rows[k].append(pal[bg[m]].reshape(-1, 3))
-        if r < 27: hud.append(np.vstack([pal[full[:TOP]].reshape(-1, 3), pal[full[BOT:]].reshape(-1, 3)]))
-    if r in WALLS: usual, front = fit_front(front[0], [(front[1], .2), (front[2], .06)], 1e4, seed)
-    else: usual, front = fit_front(front[0], [(front[1], bobs), (front[2], .15)], .15 if r == 28 else .04, seed)
+            c, w = row_items[k]
+            if len(c):
+                pk = np.vstack([fixed, flex[k]]) if n_flex else fixed
+                fg_e += (dist(c, pk).min(1) * w).sum()
+                fl_e += flat_cost_row(k, pk)
+        if n_flex:
+            for ka, kb, c, w in seam_items:
+                pa, pb = np.vstack([fixed, flex[ka]]), np.vstack([fixed, flex[kb]])
+                sm_e += (apart(pa[dist(c, pa).argmin(1)], pb[dist(c, pb).argmin(1)]) * w).sum()
+        return err + fg_e + sm_e + .25 * fl_e + pal_protection(fixed)
+
+    def optimize_flex_dp(fixed):
+        if n_flex == 0: return np.zeros((16, 0, 3))
+        all_fg_c = [row_items[k][0] for k in range(16) if len(row_items[k][0])]
+        all_fg_w = [row_items[k][1] * dist(row_items[k][0], fixed).min(1) for k in range(16) if len(row_items[k][0])]
+        shared = [fixed[0].copy()]
+        if all_fg_c:
+            C, W = np.vstack(all_fg_c), np.concatenate(all_fg_w)
+            far = np.full(len(C), 1e9)
+            for _ in range(12):
+                p = far * W
+                if p.sum() <= 0: break
+                cand = C[p.argmax()].copy()
+                shared.append(cand)
+                far = np.minimum(far, dist(C, cand[None])[:, 0])
+            for k in range(16):
+                ca, cb, _ = flat_items[k]
+                if len(ca):
+                    for col_f in np.vstack([ca[:3], cb[:3]]): shared.append(col_f.copy())
+
+        row_cands = []
+        for k in range(16):
+            c, w = row_items[k]
+            cands = [x[None] for x in shared]
+            if len(c):
+                d_fix = dist(c, fixed).min(1)
+                for oi in np.argsort(-(d_fix * w))[:8]:
+                    cand = c[oi].copy()
+                    cands.append(cand[None])
+                    for _ in range(3):
+                        m = dist(c, cand[None])[:, 0] < d_fix
+                        if m.any(): cand = np.round((c[m] * w[m, None]).sum(0) / w[m].sum())
+                    cands.append(cand[None])
+            uniq, seen = [], set()
+            for x in cands:
+                x = np.clip(np.round(x), 0, 15)
+                key = (int(x[0, 0]), int(x[0, 1]), int(x[0, 2]))
+                if key not in seen: seen.add(key); uniq.append(x)
+            row_cands.append(np.array(uniq, float))
+
+        unary = []
+        for k in range(16):
+            c, w = row_items[k]
+            nc = len(row_cands[k])
+            u = np.zeros(nc)
+            if len(c):
+                for ci in range(nc):
+                    pk = np.vstack([fixed, row_cands[k][ci]])
+                    u[ci] = (dist(c, pk).min(1) * w).sum() + flat_cost_row(k, pk)
+            unary.append(u)
+
+        dp = [unary[0].copy()]
+        back = [np.zeros(len(unary[0]), dtype=int)]
+        for k in range(1, 16):
+            prev_c, cur_c = row_cands[k - 1], row_cands[k]
+            np_, nc = len(prev_c), len(cur_c)
+            if (k - 1, k) in seam_map:
+                sc, sw = seam_map[(k - 1, k)]
+                pa_m = np.empty((len(sc), np_, 3))
+                for i in range(np_):
+                    p = np.vstack([fixed, prev_c[i]])
+                    pa_m[:, i, :] = p[dist(sc, p).argmin(1)] @ M
+                pb_m = np.empty((len(sc), nc, 3))
+                for j in range(nc):
+                    p = np.vstack([fixed, cur_c[j]])
+                    pb_m[:, j, :] = p[dist(sc, p).argmin(1)] @ M
+                pair = ((sw[:, None] * (pa_m ** 2).sum(2)).sum(0)[:, None]
+                        + (sw[:, None] * (pb_m ** 2).sum(2)).sum(0)[None, :]
+                        - 2.0 * np.einsum('s,sic,sjc->ij', sw, pa_m, pb_m))
+                pair = np.maximum(pair, 0.0)
+            else:
+                pair = np.zeros((np_, nc))
+            tot = dp[-1][:, None] + pair + unary[k][None, :]
+            bi = tot.argmin(0)
+            dp.append(tot[bi, np.arange(nc)])
+            back.append(bi)
+
+        choice = [0] * 16
+        choice[15] = int(dp[15].argmin())
+        for k in range(15, 0, -1): choice[k - 1] = int(back[k][choice[k]])
+        flex = np.array([row_cands[k][choice[k]] for k in range(16)], float)
+        has = [len(row_items[k][0]) > 0 for k in range(16)]
+        for k in range(16):
+            if not has[k] and any(has):
+                flex[k] = next(flex[j] for d in range(1, 16) for j in ((k - d) & 15, (k + d) & 15) if has[j])
+        return flex
+
+    rng, best = np.random.default_rng(seed), None
+    for trial in range(32):
+        cen, far = [], np.full(len(all_col), 1e9)
+        for _ in range(n_fixed):
+            p = far * all_wt
+            if not p.sum(): p = all_wt
+            idx = p.argmax() if trial == 0 else rng.choice(len(all_col), p=p / p.sum())
+            cen.append(all_col[idx])
+            far = np.minimum(far, dist(all_col, all_col[idx:idx + 1])[:, 0])
+        fixed = np.array(cen, float)
+        flex = np.zeros((16, n_flex, 3), float)
+        if n_flex: flex[:] = fixed[:n_flex]
+
+        last = 1e99
+        for it in range(10):
+            if n_flex and (it == 0 or it % 2 == 1): flex = optimize_flex_dp(fixed)
+            num, den = np.zeros((n_fixed, 3)), np.zeros(n_fixed)
+            if len(steady_col):
+                a = dist(steady_col, fixed).argmin(1)
+                for j in range(n_fixed):
+                    m = a == j
+                    if m.any(): num[j] += (steady_col[m] * steady_wt[m, None]).sum(0); den[j] += steady_wt[m].sum()
+            for k in range(16):
+                c, w = row_items[k]
+                if not len(c): continue
+                pk = np.vstack([fixed, flex[k]]) if n_flex else fixed
+                a = dist(c, pk).argmin(1)
+                for j in range(n_fixed):
+                    m = a == j
+                    if m.any(): num[j] += (c[m] * w[m, None]).sum(0); den[j] += w[m].sum()
+            for j in range(n_fixed):
+                if den[j] > 0: fixed[j] = num[j] / den[j]
+            cur = eval_trial(np.clip(np.round(fixed), 0, 15), flex)
+            if cur > last * .9995 and it >= 3: break
+            last = cur
+
+        fixed = np.clip(np.round(fixed), 0, 15)
+        if n_flex: flex = optimize_flex_dp(fixed)
+        score = eval_trial(fixed, flex)
+        if best is None or score < best[0]: best = score, fixed.copy(), flex.copy()
+
+    _, fixed, flex = best
+    front = np.zeros((16, 7, 3), int)
+    for k in range(16):
+        front[k] = np.vstack([fixed, flex[k]]).astype(int) if n_flex else fixed.astype(int)
+    # Duplicate fixed[0] in the scenery-only slot(s) so main.c's strict-< nearest() never picks them for bobs.
+    usual = np.vstack([fixed] + [fixed[0:1]] * n_flex).astype(int) if n_flex else fixed.astype(int)
+    return usual, front
+
+
+def colours(e, r, S, ends, hud, gpal):
+    """a palette set for round r; the HUD's colours go to hud"""
+    fg_row, bob_pal, txt_all, seam_adj, flat_pairs, rows, sky = collect(e, r, S, ends, hud)
+    n_fixed = 7 if r in WALLS or not fg_row.any() else 6
+    usual, front = fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed)
     if r in WALLS: rows = [sum(rows, [])] * 16
     if r in SUN:                        # pen 7 is the empty background's alone
-        sky = pal[256]
         rows = [[np.concatenate(x)] if x else x for x in rows]
         rows = [[x[0][(x[0] != sky).any(1)]] if x else x for x in rows]
     back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
@@ -196,61 +465,18 @@ def colours(e, r, S, hud, bobs=BOBS[0], seed=1):
     return usual, front, back
 
 
-FLAT = 1                            # two shades side by side that come out as one, as in a bush without its shading
-SEAM = 16                           # a colour that changes from one row to the next, against one that is only wrong
-
-
-def error(e, r, S, front, back, usual=None):
-    """how far the states' scenery is from the arcade's in these colours; with usual, the bobs too"""
-    total = n = 0
-    for s in S:
-        e.restore(s)
-        pal, full, bg, f, b, t = layers(e, r in SUN)
-        if not pal.any(): continue
-        n += 1
-        for y in range(TOP, BOT):
-            m, rest = f[y], ~(f | b | t)[y]
-            k = (y + 16 + int(e.scroll[2])) >> 4 & 15
-            for px, c in ((full[y][m], front[k]), (bg[y][rest], back[(y + 16 + int(e.scroll[5])) >> 4 & 15])):
-                if len(px): total += dist(pal[px], c).min(1).sum()
-            if FLAT and m.any():
-                q = pal[full[y]]
-                pen = dist(q, front[k]).argmin(1)
-                same = m[1:] & m[:-1] & (pen[1:] == pen[:-1]) & (full[y][1:] != full[y][:-1])
-                total += (((q[1:][same] - q[:-1][same]) @ M) ** 2).sum() * FLAT
-            if usual is not None and b[y].any():
-                q = pal[full[y][b[y]]]
-                total += (((q - front[k][dist(q, usual).argmin(1)]) @ M) ** 2).sum()
-            if y > TOP and k != (y + 15 + int(e.scroll[2])) >> 4 & 15:
-                m = m & f[y - 1] & (full[y] == full[y - 1])     # as a tree's trunk goes on
-                if m.any():
-                    q = pal[full[y][m]]
-                    a, b2 = front[k][dist(q, front[k]).argmin(1)], front[k - 1 & 15][dist(q, front[k - 1 & 15]).argmin(1)]
-                    total += (((a - b2) @ M) ** 2).sum() * SEAM
-    return total / max(n, 1)
-
-
 def main():
     e = rygar_emu.Rygar(sys.argv[1])
+    gpal = global_bobs(e)
     out, hud, prev = [], [], []
     top, bot = TOP, BOT
     yy = np.arange(224)
     for r in range(30):
         S, ends = samples(r)
-        best = None
-        # Fitted a few ways, and the one kept whose scenery is nearest the arcade's and keeps most of its shading.
-        # The temples are on show for seconds only and the bobs are not counted: chosen by eye from candidates
-        # of rounds 1 to 3, this is the measure that agreed.
-        for more in ([], ends * 3) if ends else ([],):  # last the scenery: the sky is its
-            for bobs in BOBS if r not in WALLS else BOBS[:1]:
-                for seed in (1, 2) if r < 27 else (1,):
-                    h = []
-                    c = colours(e, r, more + S, h, bobs, seed)
-                    bad = error(e, r, S[::2], *c[1:]) * .9 + error(e, r, ends[::2], *c[1:]) * .1
-                    if best is None or bad < best[0]: best = bad, c, h, len(more), bobs
-        usual, front, back = best[1]
-        hud += best[2]
-        print('set %d: error %.0f with %d of the temples, bobs %s' % (r, best[0] / 1000, best[3], best[4] if ends else ''), flush=True)
+        usual, front, back = colours(e, r, S, ends, hud, gpal)
+        n_rows = len({tuple(front[k].ravel()) for k in range(16)})
+        print('set %2d: %d unique fg rows, fixed %s' % (
+            r, n_rows, ' '.join('#%x%x%x' % tuple(c) for c in usual[:6 if r not in WALLS and r not in (27, 29) else 7])), flush=True)
         out.append(np.vstack([usual, front.reshape(-1, 3)] + back))
         if len(sys.argv) > 3 and len(S) > 3:
             e.restore(S[len(S) * 2 // 3])
