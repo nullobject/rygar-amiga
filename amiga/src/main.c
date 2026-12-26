@@ -209,10 +209,8 @@ static void show_times(void) {
 
 /* lightness and two hues matter; tools/palettes.py measures the same way */
 static const u16 *near_pens;     /* the pens the last search was in */
-static s16 near_at[16 * 3], near_c[3];   /* the pens and the colour of the last search, as it measures */
-static u16 near_d;               /* how far its answer was */
 static u16 nearest(u16 c, const u16 *pens, u16 n) {
-  s16 *const at = near_at;
+  static s16 at[16 * 3];
   s16 *q = at, l, m, y;
   u16 best = 0, k, bd = 65535;
   if (pens != near_pens) {
@@ -233,34 +231,6 @@ static u16 nearest(u16 c, const u16 *pens, u16 n) {
     d = m - q[1]; sum += (u16)(d * d);
     if (sum >= bd) continue;
     d = y - q[2]; sum += (u16)(d * d);
-    if (sum < bd) { bd = sum; best = k; }
-  }
-  near_c[0] = l; near_c[1] = m; near_c[2] = y; near_d = bd;
-  return best;
-}
-
-/* After nearest() gave pen a of n: the pen to checker it with, where the two mixed are nearer
- * the colour than a alone, or else a. Pens far apart do not mix to the eye; tools/palettes.py
- * does not know of this. */
-static u16 checker(u16 a, u16 n) {
-  const s16 *p = near_at + a * 3, *q = near_at;
-  u16 best = a, k, bd = near_d;
-  s16 c0 = near_c[0] + near_c[0] - p[0], c1 = near_c[1] + near_c[1] - p[1], c2 = near_c[2] + near_c[2] - p[2];
-  if (bd < 16) return a;                /* near enough as it is */
-  bd <<= 2;                             /* the mix's distance comes out four times too large */
-  for (k = 0; k < n; k++, q += 3) {
-    s16 d = c0 - q[0];
-    u16 sum = (u16)(d * d), gap;
-    if (sum >= bd || k == a) continue;
-    d = c1 - q[1]; sum += (u16)(d * d);
-    if (sum >= bd) continue;
-    d = c2 - q[2]; sum += (u16)(d * d);
-    if (sum >= bd) continue;
-    d = p[0] - q[0]; gap = (u16)(d * d);
-    d = p[1] - q[1]; gap += (u16)(d * d);
-    d = p[2] - q[2]; gap += (u16)(d * d);
-    if (gap > 2500) continue;
-    sum += gap >> 1;
     if (sum < bd) { bd = sum; best = k; }
   }
   return best;
@@ -288,26 +258,16 @@ static const u32 *colours(u16 kind, u16 colour) {
 static u32 pen_tab[16];
 
 /* the rows of the foreground have their own colours too */
-static u8 fg_checker;             /* fg_colours()'s pens have others to checker with */
-
-/* three tables: the pens, the ones to checker them with, the pens again: see eight2() */
 static const u32 *fg_colours(u16 row, u16 colour) {
-  static u32 t[48];
-  u8 *pens = tab_fg[row][colour];   /* the two pens of each pixel value; in [0] whether any two differ */
+  static u32 t[16];
+  u8 *pens = tab_fg[row][colour];
   u16 i;
   if (!tab_fg_ok[row][colour]) {
     const u16 *own = pens_fg + MULU(row, 7);
     tab_fg_ok[row][colour] = 1;
-    pens[0] = 0;
-    for (i = 1; i < 16; i++) {
-      u16 a = nearest(pal0[0x200 + colour * 16 + i], own, 7), b = checker(a, 7);
-      pens[i] = (a + 1) | (b + 1) << 4;
-      if (a != b) pens[0] = 1;
-    }
+    for (i = 1; i < 16; i++) pens[i] = nearest(pal0[0x200 + colour * 16 + i], own, 7) + 1;
   }
-  for (i = 1; i < 16; i++) t[i] = pen_tab[pens[i] & 15];
-  if ((fg_checker = pens[0]) != 0)
-    for (i = 1; i < 16; i++) { t[i + 32] = t[i]; t[i + 16] = pen_tab[pens[i] >> 4]; }
+  for (i = 1; i < 16; i++) t[i] = pen_tab[pens[i]];
   return t;
 }
 
@@ -357,7 +317,7 @@ static u16 converted;             /* tiles so far */
 
 /* converts a tile that is not there yet, into entry h of the table */
 static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h) {
-  u16 code = key & 1023, y, two = 0;
+  u16 code = key & 1023, y;
   const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
   const u32 *t = (const u32 *)s;
   u8 *d;
@@ -366,8 +326,7 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
     static u32 one;
     one = !l->bg ? 0 : sunny ? spread(7) : bg_pen(row, pal0[0x100]);
     t = &one;
-  } else if (l->bg) t = bg_colours(row, attr >> 4);
-  else { t = fg_colours(row, attr >> 4); two = fg_checker; }
+  } else t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
   if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code; }
   d = pool;
   pool += 96;
@@ -375,11 +334,7 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
   l->key[h] = key;
   l->slot[h] = d - pool_start;
   for (y = 0; y < 16; y++) {
-    u32 a, b;
-    if (two) {                          /* every other pixel in the other pen, and the other way round on the next line */
-      const u32 *u = t + (y & 1) * 16;
-      a = eight2(s, u); b = eight2(s + 32, u);
-    } else { a = eight(s, t); b = eight(s + 32, t); }
+    u32 a = eight(s, t), b = eight(s + 32, t);
     movep(a, d); movep(b, d + 1);       /* the fourth bytes go where the next line will, see main() */
     d += 6;
     s += y == 7 ? 36 : 4;

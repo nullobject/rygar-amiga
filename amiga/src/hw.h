@@ -88,10 +88,8 @@ extern u16 no_sprites; /* the next step's sprite list won't be drawn */
 /* 8 pixels of 4 bits, left one first, to a byte for each plane: t has the plane bits of each pixel value */
 #ifdef __VBCC__
 u32 eight(__reg("a0") const u8 *s, __reg("a1") const u32 *t);
-u32 eight2(__reg("a0") const u8 *s, __reg("a1") const u32 *t);
 #else
 u32 eight(const u8 *s __asm__("a0"), const u32 *t __asm__("a1"));
-u32 eight2(const u8 *s __asm__("a0"), const u32 *t __asm__("a1"));
 #endif
 void copy_longs(u32 *to, const u32 *from, u32 n);
 u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs, const u8 *base); /* offsets from base of the words that changed */
