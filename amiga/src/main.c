@@ -209,8 +209,10 @@ static void show_times(void) {
 
 /* lightness and two hues matter; tools/palettes.py measures the same way */
 static const u16 *near_pens;     /* the pens the last search was in */
+static s16 near_at[16 * 3], near_c[3];   /* the pens and the colour of the last search, as it measures */
+static u16 near_d;               /* how far its answer was */
 static u16 nearest(u16 c, const u16 *pens, u16 n) {
-  static s16 at[16 * 3];
+  s16 *const at = near_at;
   s16 *q = at, l, m, y;
   u16 best = 0, k, bd = 65535;
   if (pens != near_pens) {
@@ -231,6 +233,27 @@ static u16 nearest(u16 c, const u16 *pens, u16 n) {
     d = m - q[1]; sum += (u16)(d * d);
     if (sum >= bd) continue;
     d = y - q[2]; sum += (u16)(d * d);
+    if (sum < bd) { bd = sum; best = k; }
+  }
+  near_c[0] = l; near_c[1] = m; near_c[2] = y; near_d = bd;
+  return best;
+}
+
+/* After nearest() gave pen a of n: the pen to checker it with, where the two mixed are nearer
+ * the colour than a alone, or else a. Pens far apart do not mix to the eye; tools/palettes.py
+ * does not know of this. */
+static u16 checker(u16 a, u16 n) {
+  const s16 *p = near_at + a * 3, *q = near_at;
+  u16 best = a, k, bd = near_d;
+  for (k = 0; k < n; k++, q += 3) {
+    u16 gap = 0, sum = 0, i;
+    if (k == a) continue;
+    for (i = 0; i < 3; i++) {
+      s16 d = p[i] - q[i], e = near_c[i] + near_c[i] - p[i] - q[i];
+      gap += (u16)(d * d); sum += (u16)(e * e) >> 2;
+    }
+    if (gap > 2500) continue;
+    sum += gap >> 3;
     if (sum < bd) { bd = sum; best = k; }
   }
   return best;
@@ -258,6 +281,9 @@ static const u32 *colours(u16 kind, u16 colour) {
 static u32 pen_tab[16];
 
 /* the rows of the foreground have their own colours too */
+static u32 fg_other[16];          /* the pens to checker fg_colours()'s with */
+static u8 fg_checker;             /* and whether any differ */
+
 static const u32 *fg_colours(u16 row, u16 colour) {
   static u32 t[16];
   u8 *pens = tab_fg[row][colour];
@@ -265,9 +291,17 @@ static const u32 *fg_colours(u16 row, u16 colour) {
   if (!tab_fg_ok[row][colour]) {
     const u16 *own = pens_fg + MULU(row, 7);
     tab_fg_ok[row][colour] = 1;
-    for (i = 1; i < 16; i++) pens[i] = nearest(pal0[0x200 + colour * 16 + i], own, 7) + 1;
+    for (i = 1; i < 16; i++) {
+      u16 a = nearest(pal0[0x200 + colour * 16 + i], own, 7);
+      pens[i] = (a + 1) | (checker(a, 7) + 1) << 4;
+    }
   }
-  for (i = 1; i < 16; i++) t[i] = pen_tab[pens[i]];
+  fg_checker = 0;
+  for (i = 1; i < 16; i++) {
+    u16 a = pens[i] & 15, b = pens[i] >> 4;
+    t[i] = pen_tab[a]; fg_other[i] = pen_tab[b];
+    if (a != b) fg_checker = 1;
+  }
   return t;
 }
 
@@ -317,7 +351,7 @@ static u16 converted;             /* tiles so far */
 
 /* converts a tile that is not there yet, into entry h of the table */
 static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h) {
-  u16 code = key & 1023, y;
+  u16 code = key & 1023, y, two = 0;
   const u8 *s = (l->bg ? GFX_BG : GFX_FG) + (u32)code * 128;
   const u32 *t = (const u32 *)s;
   u8 *d;
@@ -326,7 +360,8 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
     static u32 one;
     one = !l->bg ? 0 : sunny ? spread(7) : bg_pen(row, pal0[0x100]);
     t = &one;
-  } else t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
+  } else if (l->bg) t = bg_colours(row, attr >> 4);
+  else { t = fg_colours(row, attr >> 4); two = fg_checker; }
   if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code; }
   d = pool;
   pool += 96;
@@ -335,6 +370,10 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
   l->slot[h] = d - pool_start;
   for (y = 0; y < 16; y++) {
     u32 a = eight(s, t), b = eight(s + 32, t);
+    if (two) {                          /* every other pixel in the other pen */
+      u32 m = y & 1 ? 0x55555555UL : 0xaaaaaaaaUL;
+      a = (a & m) | (eight(s, fg_other) & ~m); b = (b & m) | (eight(s + 32, fg_other) & ~m);
+    }
     movep(a, d); movep(b, d + 1);       /* the fourth bytes go where the next line will, see main() */
     d += 6;
     s += y == 7 ? 36 : 4;
