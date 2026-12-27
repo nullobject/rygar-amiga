@@ -1678,8 +1678,10 @@ static SMALL u16 follow_palette(void) {
   u16 c = PALETTE_RAM[0x201] << 4 | (PALETTE_RAM[0x200] & 15);
   if (!fade_in && c != pal0[0x100]) {               /* what shows where the background is empty */
     pal0[0x100] = c;
-    for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
-    r = 2;
+    if (!sunny) {
+      for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = 0;
+      r = 2;
+    }
   }
   for (k = 0; k < n; k++) {
     u16 a = changed[k];
@@ -1716,6 +1718,7 @@ static SMALL void change_set(s16 n) {
   u32 *m = fg_moves[0];
   set = n;
   sunny = n == 28 || (n < 27 && (n & 3) == 3);
+  if (n == 28) for (i = 0x300; i < 0x310; i++) pal0[i] = 0; /* demo's BG palette is blacked out only as the curtain opens */
   pens_bob = p = pens;
   near_pens = 0;
   pens_fg = pens + 7;
@@ -1813,12 +1816,12 @@ static void draw(void) {
   if (want > 27) want = 26;
   if (set != 29 && noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
   if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
-  /* the demo: round 1 at sunset, once its day colours are blacked out */
-  if (!want && *Z80(0xc02e) & 0x20) want = set < 0 || (!pal0[0x30f] && pal0[0x100]) ? 28 : set;
+  /* the demo: round 1 at sunset; switch behind the curtain as soon as its scenery begins */
+  if (!want && *Z80(0xc02e) & 0x20) want = set < 0 || !empty(FG_RAM) ? 28 : 27;
   if (playing && want == set + 1 && want < 27 && !jump) want = set;
   follow_fade(want);
   recolour = settled(!(++phase & 7) || !playing);
-  if (want != set && (!fading || set < 0 || fade_in == HIDDEN)) { wait_blit(); change_set(want); redraw = 1; }
+  if (want != set && (!fading || set < 0 || fade_in == HIDDEN || want == 27)) { wait_blit(); change_set(want); redraw = 1; }
   else if (recolour) {
     flush_tiles();
     if (playing && recolour == 2) { bg.part = NO_PART; again = bg.lo; again_end = bg.hi; recolour = sun_made = 0; }
