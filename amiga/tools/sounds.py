@@ -120,22 +120,38 @@ def instrument(L, regs, used):
 
 def holes(romdir):
     """what the Z80 code leaves free, in the engine's addresses"""
-    out = []
-    for a, b in program.Program(romdir).ranges():
+    p = program.Program(romdir)
+    # game_start in rt.s writes a 2-byte offset at each jump_table address (rounded up to even)
+    jumps = {(t + 1) & 0xfffe for v in p.jumps.values() for t in v} | {
+        (x.addr + x.n + 1) & 0xfffe for x in p.code.values() if x.op == 'call' and x.target in program.STORES_PC}
+    keep = list(KEEP) + [(a, a + 2) for a in sorted(jumps)]
+    segs = []
+    for a, b in p.ranges():
         if a >= 0xc000: continue
         for c, d in ((a, min(b, 0x8000)), (max(a, 0x8000), b)):          # not next to each other on the Amiga
-            for k0, k1 in KEEP:
-                if c < k1 and d > k0: c, d = (k1, d) if d - k1 > k0 - c else (c, k0)
-            c += c & 1; d -= d & 1
-            if d - c >= 16: out.append([0x30000 + ((c ^ 0x8000) - 0x8000), d - c])
+            if c < d: segs.append((c, d))
+    for k0, k1 in keep:
+        nxt = []
+        for c, d in segs:
+            if c >= k1 or d <= k0: nxt.append((c, d))
+            else:
+                if c < k0: nxt.append((c, k0))
+                if d > k1: nxt.append((k1, d))
+        segs = nxt
+    out = []
+    for c, d in segs:
+        c += c & 1; d -= d & 1
+        if d - c >= 16: out.append([0x30000 + ((c ^ 0x8000) - 0x8000), d - c])
     return out
 
 
 def adpcm(L, data, a, b):
-    """the clip between two bytes of the ROM, as signed 8-bit"""
+    """the clip between two bytes of the ROM, DC-blocked (MSM5205 drifts without a coupling capacitor)"""
     L.adpcm_reset()
     x = np.array([L.adpcm(d >> s & 15) for d in data[a:b] for s in (4, 0)], float) / 2048
-    return x
+    y = np.zeros_like(x)
+    for i in range(1, len(x)): y[i] = x[i] - x[i - 1] + .995 * y[i - 1]
+    return y
 
 
 def main():

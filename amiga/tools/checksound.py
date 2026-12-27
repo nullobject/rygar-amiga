@@ -43,23 +43,23 @@ def arcade_events(b, c, seconds):
     w = lambda a: b.rom[a] | b.rom[a + 1] << 8
     fn = {w(0x600 + 2 * i) & 0x3ff: i for i in range(12)}
     b.reset(); b.command(c); b.run(seconds)
-    r, on, out = [0] * 256, {}, []
+    r, on, out, tick = [0] * 256, {}, [], 0
     def instrument(ch):
         o = ch // 3 * 8 + ch % 3
         return r[0x20 + o], r[0x23 + o], r[0x60 + o], r[0x63 + o], r[0xc0 + ch]
     for t, a, v in b.log():
-        if a == 4: continue
+        if a == 4: tick = t; continue
         r[a] = v
-        if out and out[-1][0] == t:              # an instrument may come after the note, in the same tick
+        if out and out[-1][0] == tick:           # an instrument may come after the note, in the same tick
             for i, e in enumerate(out):
-                if e[0] == t and e[2] == 1: out[i] = e[:3] + (instrument(e[1]),) + e[4:]
+                if e[0] == tick and e[2] == 1: out[i] = e[:3] + (instrument(e[1]),) + e[4:]
         if 0xb0 <= a < 0xb9:
             ch = a - 0xb0; note = (v >> 2 & 7) * 12 + fn.get(r[0xa0 + ch] | (v & 3) << 8, -99)
             if v & 32:
                 k = on.get(ch); on[ch] = note
-                if k is None: out.append((t, ch, 1, instrument(ch), note))
-                elif k != note: out.append((t, ch, 2, None, note))
-            elif ch in on: del on[ch]; out.append((t, ch, 0, None, 0))
+                if k is None: out.append((tick, ch, 1, instrument(ch), note))
+                elif k != note: out.append((tick, ch, 2, None, note))
+            elif ch in on: del on[ch]; out.append((tick, ch, 0, None, 0))
     return out
 
 

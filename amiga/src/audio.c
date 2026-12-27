@@ -216,7 +216,6 @@ static struct voice {
   u16 piece, pieces; /* of a sample: the next one, and how many are left */
   u8 sample;        /* playing one: 1, or 2 when only silence is to come */
 } voices[4];
-static u16 seen;    /* interrupt requests to clear */
 
 #define AUD(v, r) REG(0xa0 + ((v) << 4) + (r))
 #define AUDP(v) REGP(0xa0 + ((v) << 4))
@@ -244,7 +243,6 @@ static void next_piece(u8 v) {
     AUD(v, 4) = 1;
     o->sample = 2;
   }
-  seen |= 0x80 << v;
 }
 
 static void sample_start(u8 start) {
@@ -260,9 +258,19 @@ static void sample_start(u8 start) {
   voices[best].sample = 1;
   voices[best].piece = samples[i].first;
   voices[best].pieces = samples[i].count;
+#ifndef HOST
+  /* stop DMA on this voice for >= 2 scanlines so piece 0 starts clean without tearing or losing its IRQ */
+  AUD(best, 8) = 0;
+  REG(0x96) = 1 << best;
+  { u8 n = 3, last = REG(0x06) >> 8; while (n) { u8 cur = REG(0x06) >> 8; if (cur != last) { last = cur; n--; } } }
+#endif
+  REG(0x9c) = 0x80 << best;
   AUD(best, 6) = SAMPLE_PERIOD;
   AUD(best, 8) = 56; /* as loud as one operator, see HEADROOM in sounds.py */
   next_piece(best);
+#ifndef HOST
+  REG(0x96) = 0x8000 | (1 << best);
+#endif
 }
 
 /* how much a channel is heard now, 0-79 */
@@ -369,10 +377,15 @@ void audio_vblank(void) {
   static u8 passed;
   struct fm *f;
   u8 v;
-  u16 left, requests = REG(0x1e);
-  seen = 0;
-  if (requests & 0x780) for (v = 0; v < 4; v++)
-    if (voices[v].sample && requests & 0x80 << v) { if (voices[v].sample == 2) quiet(v); else next_piece(v); }
+  u16 left, requests = REG(0x1e), ack = 0;
+  if (requests & 0x780) {
+    for (v = 0; v < 4; v++)
+      if (voices[v].sample && requests & 0x80 << v) {
+        if (voices[v].sample == 2) quiet(v);
+        else { next_piece(v); ack |= 0x80 << v; }
+      }
+    if (ack) REG(0x9c) = ack;
+  }
   part += 624; /* 122 ticks a second */
   run(part >> 8);
   part &= 255;
@@ -394,5 +407,4 @@ void audio_vblank(void) {
     }
     passed = 0;
   }
-  if (seen) REG(0x9c) = seen;
 }
