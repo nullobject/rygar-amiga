@@ -50,12 +50,13 @@ static struct track {
 } tracks[18]; /* music, effects */
 static struct track *live[19]; /* the active ones, and 0 */
 
-static u8 queue[32];
-static volatile u8 queue_in;
-static u8 queue_out;
+static volatile u8 queue[32];
+static volatile u8 queue_in, queue_out;
 static u8 mode; /* 4261 */
 static u8 changed; /* a track has ENDED or RELOAD set */
 static u8 story_bgm; /* 0x32 is playing; on PAL it reaches 0x33's melody before 0x33 arrives */
+static u16 run_wait, run_gone, vb_part;
+static u8 vb_passed;
 
 static void sample_start(u8 start);
 
@@ -199,13 +200,12 @@ static u16 tick(u16 n) {
 
 /* n ticks */
 static void run(u8 n) {
-  static u16 wait, gone; /* ticks until one that matters, ticks the tracks don't know of yet */
   while (n) {
     if (queue_out != queue_in || changed) n--;
-    else if (wait > n) { wait -= n; gone += n; return; }
-    else { n -= wait; gone += wait - 1; }
-    wait = tick(gone + 1);
-    gone = 0;
+    else if (run_wait > n) { run_wait -= n; run_gone += n; return; }
+    else { n -= run_wait; run_gone += run_wait - 1; }
+    run_wait = tick(run_gone + 1);
+    run_gone = 0;
   }
 }
 
@@ -297,7 +297,7 @@ static u16 period(const struct instrument *i, u8 note) {
   u8 octave = 0;
   while (note >= 12) { note -= 12; octave++; }
   octave &= 7;
-  return (u16)((((u32)semitone[note] * i->scale >> octave) + 0x8000) >> 16);
+  return (u16)(((MULU(semitone[note], i->scale) >> octave) + 0x8000) >> 16);
 }
 
 static void show(u8 v, struct fm *f) {
@@ -362,6 +362,7 @@ void audio_init(void) {
   u8 i;
   changed = 1;
   story_bgm = 0;
+  run_wait = run_gone = vb_part = vb_passed = 0;
   for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
   for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; fm[i].sound = instruments; }
   for (i = 0; i < 4; i++) quiet(i);
@@ -377,38 +378,37 @@ void audio_command(u8 c) {
 }
 
 void audio_vblank(void) {
-  static u16 part;
-  static u8 passed;
   struct fm *f;
   u8 v;
   u16 left, requests = REG(0x1e), ack = 0;
   if (requests & 0x780) {
     for (v = 0; v < 4; v++)
       if (voices[v].sample && requests & 0x80 << v) {
+        ack |= 0x80 << v;
         if (voices[v].sample == 2) quiet(v);
-        else { next_piece(v); ack |= 0x80 << v; }
+        else next_piece(v);
       }
     if (ack) REG(0x9c) = ack;
   }
-  part += 624; /* 122 ticks a second */
-  run(part >> 8);
-  part &= 255;
+  vb_part += 624; /* 122 ticks a second */
+  run(vb_part >> 8);
+  vb_part &= 255;
   /* the volumes follow at half the rate when there is nothing new */
-  passed++;
-  if (event || passed > 1) {
+  vb_passed++;
+  if (event || vb_passed > 1) {
     event = 0;
     share();
     for (f = fm, left = 9; left; left--, f++) if (f->voice >= 0) show(f->voice, f);
     for (f = fm, left = 9; left; left--, f++) {
       if (f->cut) continue;
       f->fresh = 0;
-      if (f->age < 0x7fff) f->age += passed;
+      if (f->age < 0x7fff) f->age += vb_passed;
       if (!f->on && f->released < 0x1000) {
         u16 r = f->sound->release;
-        if (passed > 1) r += r;
+        if (vb_passed > 1) r += r;
         f->released += r;
       }
     }
-    passed = 0;
+    vb_passed = 0;
   }
 }

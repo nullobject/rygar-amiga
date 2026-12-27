@@ -7,4 +7,5 @@ typedef int8_t s8; typedef int16_t s16; typedef int32_t s32;
 extern u16 regs[256]; extern u32 ptrs[4];
 #define REG(o) regs[(o) >> 1]
 #define REGP(o) ptrs[((o) - 0xa0) >> 4]
+#define MULU(a, b) ((u32)(u16)(a) * (u16)(b))
 #endif

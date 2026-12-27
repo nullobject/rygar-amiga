@@ -34,14 +34,17 @@ crash:	move.w	#$7fff,$dff09a
 .loop:	move.w	#$f00,$dff180
 	bra.s	.loop
 
-level3:	movem.l	d0-d1/a0-a1/a4,-(sp)
+level3:	movem.l	d0-d2/a0-a1/a4,-(sp)
 	lea	_SDA_BASE_,a4
 	move.w	#$20,$dff09c
 	addq.w	#1,_vblanks
+	moveq	#-1,d2
 	btst	#3,$bfed01			; a key?
 	beq.s	.nokey
 	move.b	$bfec01,d0
-	bset	#6,$bfee01			; acknowledge: hold the line for 85 us or more
+	bset	#6,$bfee01			; acknowledge: hold the line for 85 us or more across audio_vblank
+	moveq	#0,d2
+	move.b	$dff006,d2
 	not.b	d0
 	ror.b	#1,d0
 	moveq	#0,d1
@@ -51,17 +54,26 @@ level3:	movem.l	d0-d1/a0-a1/a4,-(sp)
 	not.b	d0
 	and.b	#$80,d0
 	move.b	d0,(a0,d1.w)
-	move.b	$dff006,d1
-	add.b	#3,d1
-.hold:	cmp.b	$dff006,d1
-	bne.s	.hold
-	bclr	#6,$bfee01
 .nokey:
 	ifnd	BENCH
 	jsr	_pad_vblank			; after the key: what is held in this frame, for a step of the game
 	endc
 	jsr	_audio_vblank
-	movem.l	(sp)+,d0-d1/a0-a1/a4
+	tst.w	d2
+	bmi.s	.done
+	move.b	$dff006,d0			; already >= 2 full scanlines (~128 us >= 85 us) without PAL 312->0 wrap?
+	sub.b	d2,d0
+	cmp.b	#3,d0
+	bcs.s	.wait
+	cmp.b	#64,d0
+	bcs.s	.rel
+.wait:	moveq	#1,d1				; fallback: wait 2 raster line transitions (wrap-safe)
+.wline:	move.b	$dff006,d0
+.wedge:	cmp.b	$dff006,d0
+	beq.s	.wedge
+	dbra	d1,.wline
+.rel:	bclr	#6,$bfee01
+.done:	movem.l	(sp)+,d0-d2/a0-a1/a4
 	rte
 
 _game_boot:
@@ -130,15 +142,13 @@ _copy_longs:
 	move.w	d0,d1
 	lsr.w	#3,d1
 	beq.s	.few
-	movem.l	d2-d7/a2,-(sp)
-	move.l	d0,-(sp)
+	movem.l	d2-d7/a2-a3,-(sp)
 	subq.w	#1,d1
-.eight:	movem.l	(a0)+,d0/d2-d7/a2
-	movem.l	d0/d2-d7/a2,(a1)
+.eight:	movem.l	(a0)+,d2-d7/a2-a3
+	movem.l	d2-d7/a2-a3,(a1)
 	lea	32(a1),a1
 	dbra	d1,.eight
-	move.l	(sp)+,d0
-	movem.l	(sp)+,d2-d7/a2
+	movem.l	(sp)+,d2-d7/a2-a3
 .few:	and.w	#7,d0
 	bra.s	.in
 .one:	move.l	(a0)+,(a1)+
@@ -154,6 +164,7 @@ _diff_words:
 	move.l	36(sp),a3
 	moveq	#0,d0
 	move.l	32(sp),d1
+	beq.s	.end
 	subq.w	#1,d1
 .next:	cmpm.l	(a0)+,(a1)+
 	dbne	d1,.next
@@ -351,6 +362,8 @@ _sprite_list:
 	move.l	12(sp),a1
 	move.l	d2,-(sp)
 	move.l	a1,d2
+	tst.w	d1
+	beq.s	.end
 	subq.w	#1,d1
 .next:	subq.l	#8,a0
 	btst	#2,(a0)

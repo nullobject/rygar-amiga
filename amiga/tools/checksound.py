@@ -96,6 +96,32 @@ def main():
             print('%02x: %d events, ours %d; first difference: arcade %s, ours %s' % (c, len(want), len(got), want[k:k + 2], got[k:k + 2]))
     print('%d of %d sounds play the same notes at the same ticks' % (good, total))
     if good != total: raise SystemExit(1)
+    # Also exercise Paula frame rendering across overlapping BGM, SFX, mode flags, stop, and ADPCM samples.
+    m.reset(); m.bad = 0
+    for cmds, sec in (([0x30, 0x02, 0x05, 0x08], 3.0), ([0x32, 0x33], 4.0), ([0xf8, 0x02, 0x10, 0x00], 2.0)):
+        for c in cmds:
+            m.command(c); m.run(0.2)
+        m.run(sec)
+    if m.bad:
+        print('Paula host_frame reported %d bad DMA accesses' % m.bad)
+        raise SystemExit(1)
+    # Verify sample completion acknowledges INTREQ cleanly on the frame voices[v] transitions to quiet
+    m.reset(); m.voices.clear(); m.command(0x08)
+    regs = (C.c_uint16 * 256).in_dll(m.lib, 'regs')
+    sample_v, acked = None, False
+    for _ in range(150):
+        m.run(0.02)
+        u = m.voices[-1]
+        if sample_v is None:
+            for v, ch in enumerate(u):
+                if ch == 200: sample_v = v
+        elif u[sample_v] != 200:
+            acked = bool(regs[0x9c >> 1] & (0x80 << sample_v))
+            break
+    if sample_v is None or not acked:
+        print('sample completion did not acknowledge Paula INTREQ (voice=%s, acked=%s)' % (sample_v, acked))
+        raise SystemExit(1)
+    print('Paula host_frame: 0 bad DMA accesses, clean sample INTREQ ack')
 
 
 if __name__ == '__main__': main()
