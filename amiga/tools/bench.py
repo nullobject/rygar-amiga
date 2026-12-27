@@ -37,13 +37,16 @@ def play(r, at, tmp, seconds, bench='-DBENCH'):
     cat = subprocess.Popen(['socat', '-u', 'pty,raw,echo=0,link=%s/ser,wait-slave' % d, 'OPEN:%s/ser.txt,creat,trunc' % d])
     try:
         while not os.path.exists(d + '/ser'): threading.Event().wait(.05)
-        subprocess.run(['timeout', str(seconds), 'fs-uae', '--amiga_model=A500', '--kickstart_file=' + KICK13, '--chip_memory=1024',
-                        '--slow_memory=0', '--floppy_drive_0=build/rygar.adf', '--floppy_drive_speed=0', '--serial_port=%s/ser' % d,
-                        '--base_dir=' + d, '--warp_mode=1', '--stdout'], cwd=a, env=dict(os.environ, SDL_VIDEODRIVER='offscreen', SDL_AUDIODRIVER='dummy'),
-                       stdout=open(d + '/log.txt', 'w'), stderr=subprocess.STDOUT)
+        with open(d + '/log.txt', 'w') as logf:
+            subprocess.run(['timeout', str(seconds), 'fs-uae', '--amiga_model=A500', '--kickstart_file=' + KICK13, '--chip_memory=1024',
+                            '--slow_memory=0', '--floppy_drive_0=build/rygar.adf', '--floppy_drive_speed=0', '--serial_port=%s/ser' % d,
+                            '--base_dir=' + d, '--warp_mode=1', '--stdout'], cwd=a, env=dict(os.environ, SDL_VIDEODRIVER='offscreen', SDL_AUDIODRIVER='dummy'),
+                           stdout=logf, stderr=subprocess.STDOUT)
     finally: cat.terminate(); cat.wait()
     out = []
-    for l in open(d + '/ser.txt', errors='replace').read().split('\n')[:-1]:
+    with open(d + '/ser.txt', errors='replace') as f:
+        lines = f.read().split('\n')[:-1]
+    for l in lines:
         if len(l) != 44: raise SystemExit('round %d: bad line %r' % (r, l))
         out.append([int(l[i:i + 4], 16) for i in range(0, 44, 4)])
     # the frames a picture was worked on, from when the one before it went up to when it did
@@ -55,9 +58,10 @@ def play(r, at, tmp, seconds, bench='-DBENCH'):
 
 def load(name):
     out = collections.defaultdict(list)
-    for l in open(name):
-        v = [int(x) for x in l.split()]
-        out[v[0]].append(tuple(v[2:]))
+    with open(name) as f:
+        for l in f:
+            v = [int(x) for x in l.split()]
+            out[v[0]].append(tuple(v[2:]))
     return out
 
 
@@ -81,7 +85,9 @@ def main():
     a = sys.argv[1:]
     def opt(k, v):
         if k not in a: return v
-        i = a.index(k); v = a[i + 1]; del a[i:i + 2]; return v
+        i = a.index(k)
+        if i + 1 >= len(a): sys.exit('missing value for %s' % k)
+        v = a[i + 1]; del a[i:i + 2]; return v
     seconds, old = int(opt('--seconds', 45)), opt('--compare', None)
     pictures = '--pictures' in a
     if pictures: a.remove('--pictures')

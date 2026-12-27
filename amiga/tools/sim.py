@@ -21,35 +21,69 @@ SLICE = 256                                     # cycles between looks at the bl
 class Sim:
     def __init__(self, romdir):
         R = rygar_emu.load_roms(romdir)
-        self.sym = {n: int(a, 16) for a, n in (l.split(':') for l in open(BUILD + '/rygar.sym').read().split())}
+        with open(BUILD + '/rygar.sym') as f:
+            self.sym = {n: int(a, 16) for a, n in (l.split(':') for l in f.read().split())}
         self.m = M.Machine(M.CPUType.M68000, 2048)
         self.mem, self.cpu = self.m.mem, self.m.cpu
         self.reg = collections.defaultdict(int)
+        self.dmacon = self.intena = self.intreq = 0
         self.cycles, self.pictures, self.on_picture, self.blits = 0, 0, None, []
         self.zero = False                       # the last blit wrote only zeros
         self.at, self.busy = 0, 0              # cycles into the frame, memory cycles the blitter still needs
         self.joy, self.fire, self.button2 = 0, False, False
+        self.key_queue, self.key_pending, self.key_sdr, self.key_cra, self.key_handshakes = collections.deque(), False, 0xff, 0, 0
         r = lambda a: self.read(a & 0x1fe)
         self.mem.set_special_range_read_funcs(0xdf0000, 1, lambda a: self.read(a & 0x1fe) >> (0 if a & 1 else 8) & 255, r,
                                               lambda a: r(a) << 16 | r(a + 2))
         self.mem.set_special_range_write_funcs(0xdf0000, 1, lambda a, v: None, lambda a, v: self.write(a & 0x1fe, v),
                                                lambda a, v: (self.write(a & 0x1fe, v >> 16), self.write((a & 0x1fe) + 2, v & 65535)))
-        cia = lambda a: 0x7f if a & 0xfff == 1 and self.fire else 0 if a & 0xffff == 0xed01 else 0xff
-        self.mem.set_special_range_read_funcs(0xbf0000, 1, cia, cia, cia)
-        self.mem.set_special_range_write_funcs(0xbf0000, 1, *[lambda a, v: None] * 3)
-        for a, b in ((0x1000, open(BUILD + '/rygar.bin', 'rb').read()), (0x20000, R['banked']), (0x28000, R['fixed'][0x8000:]),
+        self.mem.set_special_range_read_funcs(0xbf0000, 1, self.cia_read, self.cia_read, self.cia_read)
+        self.mem.set_special_range_write_funcs(0xbf0000, 1, self.cia_write, self.cia_write, self.cia_write)
+        with open(BUILD + '/rygar.bin', 'rb') as f: prog = f.read()
+        for a, b in ((0x1000, prog), (0x20000, R['banked']), (0x28000, R['fixed'][0x8000:]),
                      (0x30000, R['fixed'][:0x8000]), (0x38000, R['char']), (0x40000, R['fg']), (0x60000, R['bg']), (0x80000, R['spr'])):
             self.mem.w_block(a, bytes(b))
-        s, p = open(BUILD + '/sound_chip.bin', 'rb').read(), 0
+        with open(BUILD + '/sound_chip.bin', 'rb') as f: s, p = f.read(), 0
         while p < len(s):
             a, n = int.from_bytes(s[p:p + 4], 'big'), int.from_bytes(s[p + 4:p + 8], 'big')
             self.mem.w_block(a, s[p + 8:p + 8 + n]); p += 8 + n
         self.cpu.w_sr(0x2700); self.cpu.w_sp(0xfe000); self.cpu.w_pc(0x1000)
 
+    def send_key(self, code, down=True):
+        """queue an Amiga raw key event for delivery through CIA-A SDR/ICR in level3"""
+        raw = (~((code << 1) | (0 if down else 1))) & 0xff
+        self.key_queue.append(raw)
+        if not self.key_pending:
+            self.key_sdr = self.key_queue.popleft()
+            self.key_pending = True
+
+    def cia_read(self, a):
+        o = a & 0xfff
+        if o == 0x001: return 0x7f if self.fire else 0xff
+        if o == 0xc01: return self.key_sdr
+        if o == 0xd01:
+            v = 0x08 if self.key_pending else 0
+            self.key_pending = False
+            return v
+        if o == 0xe01: return self.key_cra
+        return 0xff
+
+    def cia_write(self, a, v):
+        if (a & 0xfff) == 0xe01:
+            was = bool(self.key_cra & 0x40)
+            self.key_cra = v & 0xff
+            if was and not (self.key_cra & 0x40):
+                self.key_handshakes += 1
+                if self.key_queue and not self.key_pending:
+                    self.key_sdr = self.key_queue.popleft()
+                    self.key_pending = True
+
     def read(self, r):
         if r == 0x0c: return self.joy
         if r == 0x16: return 0xbfff if self.button2 else 0xffff
-        if r == 2: return (0x4000 if self.busy > 0 else 0) | (0x2000 if self.zero else 0)
+        if r == 2: return (0x4000 if self.busy > 0 else 0) | (0x2000 if self.zero else 0) | (self.dmacon & 0x1fff)
+        if r == 0x1c: return self.intena
+        if r == 0x1e: return self.intreq
         line = int(self.at) // LINE
         if r == 4: return line >> 8
         if r == 6: return (line & 255) << 8
@@ -60,9 +94,18 @@ class Sim:
 
     def write(self, r, v):
         self.reg[r] = v
-        if r == 0x58: self.blit()
-        if r == 0x180 and v == 0xf00: raise SystemExit('crash')
-        if r == 0x82:
+        if r == 0x96:
+            if v & 0x8000: self.dmacon |= v & 0x7fff
+            else: self.dmacon &= ~(v & 0x7fff)
+        elif r == 0x9a:
+            if v & 0x8000: self.intena |= v & 0x7fff
+            else: self.intena &= ~(v & 0x7fff)
+        elif r == 0x9c:
+            if v & 0x8000: self.intreq |= v & 0x7fff
+            else: self.intreq &= ~(v & 0x7fff)
+        elif r == 0x58: self.blit()
+        elif r == 0x180 and v == 0xf00: raise SystemExit('crash')
+        elif r == 0x82:
             self.pictures += 1
             if self.on_picture: self.on_picture(self)
 
@@ -117,7 +160,9 @@ class Sim:
             for k in range(n):
                 q = get(0xe0 + 4 * k)
                 bits = np.unpackbits(mem[q:q + 2 * words])
-                q += 2 * words + g[0x108 + 2 * (k & 1)]; g[0xe0 + 4 * k] = q >> 16; g[0xe2 + 4 * k] = q & 65535
+                mod = g[0x108 + 2 * (k & 1)]
+                mod = mod - 65536 if mod > 32767 else mod
+                q += 2 * words + mod; g[0xe0 + 4 * k] = q >> 16; g[0xe2 + 4 * k] = q & 65535
                 d = g.get(0x102, 0) >> (4 * (k & 1)) & 15
                 x0 = (0x48 - g[0x92]) * 2           # pixels fetched before the window
                 s = np.concatenate((np.zeros(16, np.uint8), bits, np.zeros(64, np.uint8)))[16 + x0 - d:][:256]
@@ -126,7 +171,7 @@ class Sim:
                 f = pix[0] | pix[2] << 1 | pix[4] << 2; b = pix[1] | pix[3] << 1 | pix[5] << 2
                 idx = np.where(f > 0, f, np.where(b > 0, b + 8, 0))
             else: idx = pix[0] | pix[1] << 1 | pix[2] << 2 | pix[3] << 3
-            if n:
+            if n and (self.dmacon & 0x220) == 0x220:
                 for i in range(6, -1, -2):
                     q = spr[i]; pos, ctl = w16(q), w16(q + 2)
                     v0, v1 = pos >> 8 | (ctl & 4) << 6, ctl >> 8 | (ctl & 2) << 7
@@ -141,7 +186,6 @@ class Sim:
         return out
 
     def run(self, frames, prof=None):
-        v = self.sym['_vblanks']
         for _ in range(frames):
             self.at = 0
             while self.at < FRAME:
@@ -158,7 +202,7 @@ class Sim:
     def vblank(self):
         """the level 3 interrupt, if the program has set its vector"""
         c = self.cpu; sr = c.r_sr(); handler = self.mem.r32(0x6c)
-        if not self.reg[0x9a] & 0x20: return
+        if (self.intena & 0x4020) != 0x4020: return
         sp = c.r_sp() - 6
         self.mem.w16(sp, sr); self.mem.w32(sp + 2, c.r_pc()); c.w_sp(sp); c.w_pc(handler)
 
@@ -212,12 +256,28 @@ def names_of(sym):
 
 def main():
     from PIL import Image
-    a = [x for x in sys.argv[1:] if x[:2] != '--']
+    args = list(sys.argv[1:])
+    demo = None
+    if '--demo' in args:
+        i = args.index('--demo')
+        if i + 1 >= len(args): raise SystemExit('--demo requires a number')
+        demo = int(args[i + 1]); del args[i:i + 2]
+    prof = collections.Counter() if '--profile' in args else None
+    if '--profile' in args: args.remove('--profile')
+    a = [x for x in args if x[:2] != '--']
     n, first, every = int(a[1]), int(a[3]) if len(a) > 3 else 0, int(a[4]) if len(a) > 4 else 25
     s = Sim(a[0]); pics = []; emu = rygar_emu.Rygar(a[0])
-    prof = collections.Counter() if '--profile' in sys.argv else None
     names = names_of(s.sym) if prof is not None else []; keys = [x[0] for x in names]
     log = []
+    if demo is not None:
+        seen, in_demo = 0, False
+        while seen < demo and s.cycles < 12000 * FRAME:
+            s.run(1)
+            now = bool((s.z80(0xc029)[0] & 1) and (s.z80(0xc02e)[0] & 0x20))
+            if now and not in_demo: seen += 1
+            in_demo = now
+        first += s.pictures
+    p0 = s.pictures
     def got(sim):
         log.append((sim.cycles, list(sim.blits))); sim.blits.clear()
         k = sim.pictures - first
@@ -226,9 +286,10 @@ def main():
             emu.scroll[:] = np.frombuffer(sim.z80(0xf810, 6), np.uint8)
             pics.append((sim.picture(), np.array(Image.fromarray(emu.picture()).convert('RGB'))))
     s.on_picture = got
-    while s.pictures < first + n * every and s.cycles < 6000 * FRAME: s.run(1, prof if s.pictures >= first else None)
+    max_cycles = s.cycles + 6000 * FRAME
+    while s.pictures < first + n * every and s.cycles < max_cycles: s.run(1, prof if s.pictures >= first else None)
     print('pictures', s.pictures, 'after', s.cycles // FRAME, 'frames')
-    late = [(y[0] - x[0]) // FRAME for x, y in zip(log[first:], log[first + 1:])]
+    late = [(y[0] - x[0]) // FRAME for x, y in zip(log[first - p0:], log[first - p0 + 1:])]
     print('frames per picture:', dict(collections.Counter(late)))
     W = 6                                       # ours, and below it the arcade's
     im = Image.new('RGB', (W * 260, (len(pics) + W - 1) // W * 450))
