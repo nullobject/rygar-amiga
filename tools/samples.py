@@ -71,13 +71,13 @@ def play(q, out, seed=2):
         if x > best + 8: best, since = x, t
         if t - up <= GONE and (t - up) % 45 == 30: (before if t - up < FULL else after).append(e.save())
         if t - up == GONE:
-            pickle.dump((before, after), open(out + '/t%02d.pkl' % (r - 1), 'wb'))
+            with open(out + '/t%02d.pkl' % (r - 1), 'wb') as f: pickle.dump((before, after), f)
             s, seen = [], set()
         if t - up > 640 and F.playing(e) and (x // 80, e.scroll[2] // 48) not in seen:
             seen.add((x // 80, e.scroll[2] // 48))
             s.append(e.save())
         if e.peek(0xc104) != r or (r == 26 and t - since > PATIENCE):
-            pickle.dump(s, open(out + '/r%02d.pkl' % r, 'wb'))
+            with open(out + '/r%02d.pkl' % r, 'wb') as f: pickle.dump(s, f)
             print('round index %d: %d states, %d steps' % (r, len(s), t), flush=True)
             if r == 26: break
             r += 1
@@ -97,7 +97,7 @@ def play(q, out, seed=2):
         if plan in (0, 1, 6, 7) and t % per < (8 if plan == 7 else per // 2): k = k + ['jump']
         if plan in (0, 1, 6) and t % 16 < 6: k = k + ['fire']
         q.step(*k)
-    pickle.dump(starts, open(out + '/starts.pkl', 'wb'))
+    with open(out + '/starts.pkl', 'wb') as f: pickle.dump(starts, f)
 
 
 def main():
@@ -107,16 +107,16 @@ def main():
     e, s = q.e, []
     q.each = lambda: s.append(e.save()) if q.f > 380 and q.f % 31 == 0 and screen(e) else None
     for _ in range(9000): q.step()
-    pickle.dump(s, open(out + '/r27.pkl', 'wb'))
+    with open(out + '/r27.pkl', 'wb') as f: pickle.dump(s, f)
     s = []
     q.each = lambda: s.append(e.save()) if q.f % 31 == 0 and e.peek(0xc029) & 1 and sunset(e) else None
     for _ in range(4000): q.step()
-    pickle.dump(s, open(out + '/r28.pkl', 'wb'))
+    with open(out + '/r28.pkl', 'wb') as f: pickle.dump(s, f)
     q = Player(sys.argv[1]); e = q.e; e.lib.emu_reset()
     s = []
     q.each = lambda: s.append(e.save()) if q.f % 17 == 0 and story(e) else None
     q.start_game()
-    pickle.dump(s, open(out + '/r29.pkl', 'wb'))
+    with open(out + '/r29.pkl', 'wb') as f: pickle.dump(s, f)
     q.each = lambda: None
     play(q, out, *[int(x) for x in sys.argv[2:]])
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Makes C of palettes.py's output, with rows that are as good as equal only once in a set: packpal.py palettes.bin > palettes.c"""
 import sys
-b = open(sys.argv[1], 'rb').read()
+with open(sys.argv[1], 'rb') as f:
+    b = f.read()
 w = [b[i] << 8 | b[i + 1] for i in range(0, len(b), 2)]
 SETS, SET = 30, 7 + 16 * 7 + 16 * 8
 def apart(a, b): return sum(abs((x >> i & 15) - (y >> i & 15)) for x, y in zip(a, b) for i in (0, 4, 8))
