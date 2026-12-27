@@ -120,9 +120,24 @@ check-sound: build/sound_data.c build/sound_chip.bin
 check-input: build/rygar.bin build/sound_chip.bin
 	$(PY) tools/checkinput.py ../roms
 
-# Checks options round-trip, story/stage transitions, fanfare, sound RAM integrity, and Paula sample playback.
+# Checks options round-trip, story/stage transitions, fanfare, sound RAM integrity, Paula playback, HUD, pools, continue, sun.
 check-engine: build/rygar.bin build/sound_chip.bin build/sound_data.c
 	$(PY) tools/checkengine.py ../roms
+
+# Quick gameplay fuzz smoke test (selected rounds + whole-game play).
+check-fuzz: $(GAME)
+	$(PY) ../tools/fuzz68k.py ../roms 500 1 0 3
+	$(PY) ../tools/fuzz68k.py ../roms 2000 1 whole
+
+# Verify optional build configurations (SHOW_RATE, BENCH, BENCH=2, and vbcc if installed), then restore default build.
+check-builds:
+	$(MAKE) DEFS="-DSHOW_RATE=2" adf
+	$(MAKE) DEFS="-DBENCH" adf
+	$(MAKE) DEFS="-DBENCH=2" adf
+	@if command -v vc > /dev/null; then $(MAKE) GCC= adf; fi
+	$(MAKE) all
+
+check-all: check check-fuzz check-builds
 
 # Leaves ../out, with the samples that take minutes to make.
 clean:
@@ -137,8 +152,11 @@ help:
 	@echo "  check-game   Only the program (needs machine68k)"
 	@echo "  check-sound  Only the sound"
 	@echo "  check-input  Tap fire and jump on the simulated Amiga: every push has to reach the game (needs machine68k)"
-	@echo "  check-engine Check options, story/stage transitions, sound RAM integrity, and Paula playback (needs machine68k)"
+	@echo "  check-engine Check options, story/stage transitions, sound RAM integrity, Paula playback, HUD, pools, continue, sun"
+	@echo "  check-fuzz   Quick lockstep fuzz smoke test across gameplay rounds and whole games"
+	@echo "  check-builds Compile optional build matrix (-DSHOW_RATE=2, -DBENCH, -DBENCH=2, and vbcc if installed)"
+	@echo "  check-all    Run check, check-fuzz, and check-builds"
 	@echo "  clean        Remove what was built, but not the samples in ../out (the next build takes 2 minutes)"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run adf run-adf check check-game check-sound check-input check-engine clean help FORCE
+.PHONY: all run adf run-adf check check-game check-sound check-input check-engine check-fuzz check-builds check-all clean help FORCE

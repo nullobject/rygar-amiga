@@ -31,6 +31,9 @@ typedef struct {
   u16 shadow[512];   /* the tilemap as drawn */
   u16 key[1024], slot[1024]; /* converted tiles: a hash table */
 } layer;
+#if !defined(__VBCC__) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(__builtin_offsetof(layer, key) == 1060, "checkengine.py layer.key offset");
+#endif
 
 typedef struct { u16 off, words, rows; } rect;
 
