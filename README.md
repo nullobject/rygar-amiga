@@ -25,6 +25,7 @@ from them (listings, translated code, graphics, disks) stay out of the repositor
 | `amiga/tools/bench.py` | times crowded fights on the emulated A500, in a game that plays the same every time; compares the speed of two versions, or with `--pictures` what they draw |
 | `amiga/tools/checksound.py` | the Amiga's sound next to the arcade's: same notes at the same ticks, or WAV files |
 | `amiga/tools/checkinput.py` | taps fire and jump on the simulated Amiga and counts the pushes that reach the game |
+| `amiga/tools/checkengine.py` | checks options, story/stage transitions, sound RAM integrity, and Paula sample playback on the simulated Amiga |
 | `tools/mockup.py` | the arcade picture within OCS colour limits |
 
 ## Checking the translation

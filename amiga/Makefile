@@ -107,8 +107,8 @@ adf: $(ADF)
 run-adf: adf
 	$(FSUAE) --floppy_drive_0=$(ADF) $(FSUAE_ARGS)
 
-# The translated program (attract mode) and the sound program next to the arcade's.
-check: check-game check-sound check-input
+# The translated program (attract mode), the sound program, controls, and engine transitions/audio.
+check: check-game check-sound check-input check-engine
 
 check-game: $(GAME)
 	$(PY) ../tools/verify68k.py ../roms 20000
@@ -119,6 +119,10 @@ check-sound: build/sound_data.c build/sound_chip.bin
 # Taps fire and jump in several rhythms: the game has to see every push.
 check-input: build/rygar.bin build/sound_chip.bin
 	$(PY) tools/checkinput.py ../roms
+
+# Checks options round-trip, story/stage transitions, fanfare, sound RAM integrity, and Paula sample playback.
+check-engine: build/rygar.bin build/sound_chip.bin build/sound_data.c
+	$(PY) tools/checkengine.py ../roms
 
 # Leaves ../out, with the samples that take minutes to make.
 clean:
@@ -133,7 +137,8 @@ help:
 	@echo "  check-game   Only the program (needs machine68k)"
 	@echo "  check-sound  Only the sound"
 	@echo "  check-input  Tap fire and jump on the simulated Amiga: every push has to reach the game (needs machine68k)"
+	@echo "  check-engine Check options, story/stage transitions, sound RAM integrity, and Paula playback (needs machine68k)"
 	@echo "  clean        Remove what was built, but not the samples in ../out (the next build takes 2 minutes)"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run adf run-adf check check-game check-sound check-input clean help FORCE
+.PHONY: all run adf run-adf check check-game check-sound check-input check-engine clean help FORCE

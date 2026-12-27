@@ -322,22 +322,24 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
   const u32 *t = (const u32 *)s;
   u8 *d;
   for (y = 32; y && !*t; y--) t++;
-  if (!y) {                             /* a blank one needs just one colour */
-    static u32 one;
-    one = !l->bg ? 0 : sunny ? spread(7) : bg_pen(row, pal0[0x100]);
-    t = &one;
-  } else t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
   if (pool + 96 > pool_start + TILE_POOL) { flush_tiles(); h = code; }
   d = pool;
   pool += 96;
   converted++;
   l->key[h] = key;
   l->slot[h] = d - pool_start;
-  for (y = 0; y < 16; y++) {
-    u32 a = eight(s, t), b = eight(s + 32, t);
-    movep(a, d); movep(b, d + 1);       /* the fourth bytes go where the next line will, see main() */
-    d += 6;
-    s += y == 7 ? 36 : 4;
+  if (!y) {                             /* a blank one needs just one colour */
+    u16 *w = (u16 *)d, pen = !l->bg ? 0 : sunny ? 7 : nearest(pal0[0x100], pens_bg + row * 8, 8);
+    u16 p0 = pen & 1 ? 0xffff : 0, p1 = pen & 2 ? 0xffff : 0, p2 = pen & 4 ? 0xffff : 0;
+    for (y = 16; y; y--) { *w++ = p0; *w++ = p1; *w++ = p2; }
+  } else {
+    t = l->bg ? bg_colours(row, attr >> 4) : fg_colours(row, attr >> 4);
+    for (y = 0; y < 16; y++) {
+      u32 a = eight(s, t), b = eight(s + 32, t);
+      movep(a, d); movep(b, d + 1);     /* the fourth bytes go where the next line will, see main() */
+      d += 6;
+      s += y == 7 ? 36 : 4;
+    }
   }
   return (const u16 *)(pool_start + l->slot[h]);
 }
@@ -544,6 +546,43 @@ static u16 diff_edge(layer *l, s16 c, u16 *list) {
   return n;
 }
 
+/* redraws an all-blank layer in one (fg) or 48 (bg) blits instead of 272 draw_cell() calls */
+static SMALL u16 all_blank(const u8 *ram) {
+  const u32 *p = (const u32 *)ram;
+  u16 n;
+  for (n = 128; n; n--, p++) if (*p || (p[128] & 0x03030303UL)) return 0;
+  return 1;
+}
+
+static SMALL void fill_blank(layer *l) {
+  HW;
+  u8 *d = l->buf[l->nbuf - 1];
+  if (!l->bg) {
+    u16 i, n = fade_in == HIDDEN || unseen ? 1 : l->nbuf;
+    for (i = 0; i < n; i++) {
+      WAIT_BLIT();
+      HP(0x40) = 0x01000000UL;
+      HR(0x66) = 0;
+      HP(0x54) = (u32)l->buf[l->nbuf - 1 - i];
+      HR(0x58) = 768 << 6 | (ROW / 2);
+    }
+    fg_drawn = 1;
+  } else {
+    u16 r, k;
+    for (r = 0; r < 16; r++, d += 16 * LINE) {
+      u16 pen = sunny ? 7 : nearest(pal0[0x100], pens_bg + r * 8, 8);
+      for (k = 0; k < 3; k++) {
+        WAIT_BLIT();
+        HP(0x40) = pen >> k & 1 ? 0x01ff0000UL : 0x01000000UL;
+        HR(0x66) = 2 * ROW;
+        HP(0x54) = (u32)(d + MULU(k, ROW));
+        HR(0x58) = 16 << 6 | (ROW / 2);
+      }
+    }
+    bg_drawn = 1;
+  }
+}
+
 /* follows the arcade's scroll registers and tilemap */
 static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   static u16 edge[64];
@@ -622,6 +661,11 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   }
   if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
   if (l->lo > c1 || l->hi < c0 - 1) { l->lo = c0; l->hi = c0 - 1; }
+  if (redraw && all_blank(l->ram)) {
+    fill_blank(l);
+    l->lo = c0; l->hi = c1;
+    return;
+  }
   /* there is room for 20 columns: a new one takes the place of the one 20 away */
   while (l->hi < c1) draw_column(l, ++l->hi);
   if (l->lo < l->hi - 19) l->lo = l->hi - 19;
@@ -1371,9 +1415,10 @@ static RARE void draw_pending(void) {
 }
 
 static void text(u16 redraw) {
+  static u8 hud_init;
   u16 n, i, r, c;
   if (redraw || phase & 1) scan_text(redraw || !(phase & 6));
-  if (redraw) for (r = 0; r < 5; r++) for (c = 0; c < 32; c++) hud_dirty[r][c] = 1;
+  if (!hud_init) { hud_init = 1; for (r = 0; r < 5; r++) for (c = 0; c < 32; c++) hud_dirty[r][c] = 1; }
   if (redraw || !(phase & 1)) for (i = 0; i < 27; i++) {
     const u32 *s = (const u32 *)(SPRITE_RAM + (i < 26 ? i : 57) * 8);
     u32 *o = (u32 *)hud_list[i];
@@ -1653,44 +1698,48 @@ static RARE u16 brightness(const u8 *p) {
 }
 
 static RARE void follow_fade(s16 want) {
-  static u8 was_game;
+  static u8 was_game, was_story;
   const u8 *table = (const u8 *)BANKED + 0x6800, *p;
   u8 game = *Z80(0xc029) & 1 && !(*Z80(0xc02e) & 0x20); /* the demo doesn't fade in */
+  u8 st = want == 29;
   u16 now, i, c;
-  if (fade_in && ((!game && want != 29) || fade_story == game)) { /* that one is over, or was skipped */
+  if (fade_in && ((!game && !st) || fade_story == game)) { /* that one is over, or was skipped */
     if (fade_in == HIDDEN) whole[0] = whole[1] = 1;
     fade_in = SHOWN;
     fade_level = 16;
     for (i = 0; i < 256; i++) pal_shadow[i] = ~pal_shadow[i]; /* all colours are to be looked at again */
   }
-  i = game && !was_game;                /* a game begins: the black is to come */
+  i = (game && !was_game) || (st && !was_story); /* a game or story begins */
   was_game = game;
-  if (!game && want != 29) return;
+  was_story = st;
+  if (!game && !st) return;
+  c = fade_in;
   if (!fade_in) {
     fade_story = !game;
-    fade_wait = i ? 100 : 0;
+    fade_wait = game && i ? 100 : 0;
     if (!i && (*(const u32 *)(PALETTE_RAM + fade_rows[fade_story][0] * 2 + 4) || brightness(PALETTE_RAM))) return;
     fade_in = HIDDEN;
     whole[0] = whole[1] = 1;
     nlate = 0;
-    for (i = 0x200; i < 0x400; i++) if (fades(i)) pal0[i] = table[i * 2 + 1] << 4 | (table[i * 2] & 15);
+    { const u16 *r; for (r = fade_rows[fade_story]; *r; r++)
+        for (i = *r; i < *r + 16; i++) pal0[i] = table[i * 2 + 1] << 4 | (table[i * 2] & 15); }
     for (i = 0; i < 16; i++) for (c = 0; c < 16; c++) tab_bg_ok[i][c] = tab_fg_ok[i][c] = 0;
     bg_changed = 1;
+    c = SHOWN;                          /* stay HIDDEN for this picture so draw() switches set before showing */
   }
-  c = 0x449;
+  i = 0x449;
   if (game) {                           /* the game's own table of what is behind it all */
     p = Z80(0x5531 + 2 * *Z80((Z80(0xc032)[0] | Z80(0xc032)[1] << 8) + 0x36));
-    c = p[1] << 4 | (p[0] & 15);
+    i = p[1] << 4 | (p[0] & 15);
   }
-  if (c != pal0[0x100]) {
-    pal0[0x100] = c;
-    for (i = 0; i < 16; i++) for (c = 0; c < 16; c++) tab_bg_ok[i][c] = 0;
+  if (i != pal0[0x100]) {
+    pal0[0x100] = i;
+    for (i = 0; i < 16; i++) for (now = 0; now < 16; now++) tab_bg_ok[i][now] = 0;
     bg_changed = 1;
   }
   now = brightness(PALETTE_RAM);
   if (fade_wait) { if (now) { fade_wait--; return; } fade_wait = 0; }
   i = brightness(table);
-  c = fade_in;
   fade_level = now >= i ? 16 : DIVU((u16)(now << 4), i);
   if (c == HIDDEN && now && (again > again_end || now >= i)) {
     fade_in = HELD;
@@ -1841,7 +1890,7 @@ static void draw(void) {
   u8 first;
   s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
   if (want > 27) want = 26;
-  if (noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
+  if (set != 29 && noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
   if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
   /* the demo: round 1 at sunset, once its day colours are blacked out */
   if (!want && *Z80(0xc02e) & 0x20) want = set < 0 || (!pal0[0x30f] && pal0[0x100]) ? 28 : set;
@@ -2046,6 +2095,7 @@ static SMALL void sign_title(void) {
  * Returns the frame to step up to (moved on if the options screen or starting a game took frames) */
 static SMALL u16 inputs(u16 last, u16 gone) {
   static u16 held;
+  static u8 skip_story;
   u16 s = 0, hit;
   while (gone--) s |= pads[(u16)(last - gone) & 15];
   hit = s & ~held;
@@ -2061,18 +2111,22 @@ static SMALL u16 inputs(u16 last, u16 gone) {
   /* INSERT COIN in the demo and below THE END, where nothing can be started yet */
   put_text(0x5614, attract() ? "PRESS FIRE " : "           ");
   if (story()) {
-    if (hit & (FIRE | KEY_1 | KEY_2)) INPUTS[4] = 3; /* a second push skips the story */
-  } else if (attract()) {
-    if (hit & (FIRE | KEY_1 | KEY_2)) {
-      start_game(hit & KEY_2);
-      last = pad_at = vblanks;
-      pad_was = held = pads[last & 15];
+    if (hit & (FIRE | KEY_1 | KEY_2)) skip_story = 1;
+    if (skip_story) INPUTS[4] = 3;      /* a second push skips the story */
+  } else {
+    skip_story = 0;
+    if (attract()) {
+      if (hit & (FIRE | KEY_1 | KEY_2)) {
+        start_game(hit & KEY_2);
+        last = pad_at = vblanks;
+        pad_was = held = pads[last & 15];
+      }
+      INPUTS[4] = 0;
+      CREDITS = 0;
+    } else if (hit & (FIRE | KEY_1) && *(const u32 *)(TEXT_RAM + 0x14c) == 0x434f4e54) { /* "CONT" */
+      CREDITS = 1;
+      INPUTS[4] = 3;                    /* either player's */
     }
-    INPUTS[4] = 0;
-    CREDITS = 0;
-  } else if (hit & (FIRE | KEY_1) && *(const u32 *)(TEXT_RAM + 0x14c) == 0x434f4e54) { /* "CONT" */
-    CREDITS = 1;
-    INPUTS[4] = 3;                      /* either player's */
   }
   return last;
 }

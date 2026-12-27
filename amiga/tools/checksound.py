@@ -95,6 +95,7 @@ def main():
             k = next((k for k, (x, y) in enumerate(zip(want, got)) if x != y), min(len(want), len(got)))
             print('%02x: %d events, ours %d; first difference: arcade %s, ours %s' % (c, len(want), len(got), want[k:k + 2], got[k:k + 2]))
     print('%d of %d sounds play the same notes at the same ticks' % (good, total))
+    if good != total: raise SystemExit(1)
 
 
 if __name__ == '__main__': main()

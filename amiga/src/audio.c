@@ -55,6 +55,7 @@ static volatile u8 queue_in;
 static u8 queue_out;
 static u8 mode; /* 4261 */
 static u8 changed; /* a track has ENDED or RELOAD set */
+static u8 story_bgm; /* 0x32 is playing; on PAL it reaches 0x33's melody before 0x33 arrives */
 
 static void sample_start(u8 start);
 
@@ -71,9 +72,11 @@ static void all_end(u8 n) {
 static void command(u8 c) {
   static const u8 choice[8] = {2, 0x1c, 2, 0x1c, 0x1b, 0x1d, 0x1b, 0x1d}; /* throwing the shield */
   u16 p;
-  if (!c) { all_end(15); changed = 1; return; }
+  if (!c) { story_bgm = 0; all_end(15); changed = 1; return; }
   if (c >= 0xf8) { mode |= 1 << (c & 7); return; }
   if (c >= 0x40) return;
+  if (c == 0x33 && story_bgm && (tracks[6].flags & ACTIVE) && tracks[6].at >= 0x107c) { story_bgm = 0; return; }
+  if (c >= 0x30) story_bgm = c == 0x32;
   if (c == 2) c = choice[mode & 7];
   else if (c >= 5 && c < 0x30) mode &= 0x7f;
   changed = 1;
@@ -358,6 +361,7 @@ static void share(void) {
 void audio_init(void) {
   u8 i;
   changed = 1;
+  story_bgm = 0;
   for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
   for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; fm[i].sound = instruments; }
   for (i = 0; i < 4; i++) quiet(i);
