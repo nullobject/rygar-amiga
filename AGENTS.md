@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in `tecmo-amiga` — a port of Tecmo's arcade game **Rygar** to a stock 1 MB Amiga 500 (OCS), built by statically translating the arcade Z80 program to 68000 assembly and pairing it with a custom OCS display and Paula audio engine.
+Guidance for coding agents working in `rygar-amiga` — a port of Tecmo's arcade game **Rygar** to a stock 1 MB Amiga 500 (OCS), built by statically translating the arcade Z80 program to 68000 assembly and pairing it with a custom OCS display and Paula audio engine.
 
 ## Repository Layout
 
