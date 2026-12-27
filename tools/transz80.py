@@ -25,7 +25,7 @@ keeps a copy in d6 where they do not.
 
 See program.py for the control flow and rt.s for the runtime.
 """
-import collections, os, sys
+import collections, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import disz80 as D
 import program
@@ -1003,7 +1003,7 @@ class Translator:
                 if a[1] == 'sp': self.o('lea 4(sp),a0', 'move.l a0,saved_sp'); return 'LD'
                 if self.lv & FC: self.o('move.w %s,d7' % DN[a[0]], 'add.w %s,d7' % DN[a[1]])
                 self.o('add.w %s,%s' % (DN[a[1]], DN[a[0]]))
-                return 'LD' if self.lv & FC else 'KD'
+                return 'LD' if self.lv & FC else 'KK'
             if o == 'add': self.o('add.w %s,d3' % DN[a[1]]); return 'LD'
             self.o('scs d7', 'add.b d7,d7', 'moveq #0,d7', 'subx.w %s,d3' % DN[a[1]]); return 'DD'
         if o in D.ALU: return self.emit_alu(o, a[1])
@@ -1041,7 +1041,9 @@ class Translator:
             self.o('%s #%d,%s' % (dict(bit='btst', set='bset', res='bclr')[o], n, e))
             z = 'D' if o == 'bit' else 'L'
             return z + ('K' if len(self.out) == 1 else 'L')
-        if o in ('ldir', 'lddr'): self.o('bsr %s' % o); return 'LL'
+        if o in ('ldir', 'lddr'):
+            if o == 'lddr': assert self.k[0] == 1, 'lddr from banked window at %04X' % u.addr
+            self.o('bsr %s' % o); return 'LL'
         if o == 'ldi':
             s = self.ea('(hl)')
             self.o('move.b %s,(a4,d2.w)' % s, 'addq.w #1,d3', 'addq.w #1,d2', 'subq.w #1,d1'); return 'LL'
@@ -1109,6 +1111,27 @@ class Translator:
 
     def write(self, fn):
         p, un = self.p, self.units
+        assert set(NATIVE) <= set(un), 'NATIVE inside a group'
+        # Drop translated units made unreachable by replacing NATIVE blocks (where NATIVE[a][0] != a).
+        replacing = {a for a, (cont, _) in NATIVE.items() if cont != a}
+        native_refs = {a: {int(x, 16) for x in re.findall(r'L_([0-9A-F]{5})', body)} for a, (_, body) in NATIVE.items()}
+        roots = (set(program.VECTORS) | set(p.jump_targets()) | set(p.cont_push.values()) |
+                 set(program.EX_RET.values())) & set(un)
+        live = set()
+        q = list(roots)
+        while q:
+            a = q.pop()
+            if a in live or a not in un: continue
+            live.add(a)
+            if a in replacing:
+                q.extend(native_refs[a])
+                if re.search(r'\brts\b', NATIVE[a][1]):
+                    for e, _ in self.f.st[a]:
+                        for c in p.callers.get(e, ()):
+                            q.append(c + p.code[c].n)
+            else:
+                if a in NATIVE: q.extend(native_refs[a])
+                q.extend(self.succ[a])
         with open(fn, 'w') as f:
             w = lambda s: f.write(s + '\n')
             w('; made by transz80.py from the arcade ROMs: do not edit, do not publish')
@@ -1116,18 +1139,21 @@ class Translator:
             w('\txdef L_00000,L_00038,jump_table')
             prev = None
             for a, u in un.items():
+                if a not in live: continue
                 if prev is not None and prev not in ('jump', 'ret', 'ijump') and end != a: w('\tillegal')
                 w('L_%05X:' % a)
                 if a in NATIVE: w(NATIVE[a][1].strip('\n'))
+                if a in replacing:
+                    prev, end = 'jump', u.last.addr + u.last.n
+                    continue
                 w('; %05X %s' % (a, '; '.join(D.text(x) for x in u.ins)))
                 for l in self.final[a]: w(l if l.endswith(':') else '\t' + l)
                 prev, end = u.last.flow, u.last.addr + u.last.n
             w('; jp (hl): the 68000 code for a Z80 address. game_start puts the place in this')
             w('; table at the address (made even) in the image, where nothing reads the Z80 code.')
             seen = set()
-            assert set(NATIVE) <= set(un), 'NATIVE inside a group'
             w('jump_table:')
-            for t in sorted({t for s, v in p.jumps.items() for t in v} | {x.addr + x.n for x in p.code.values() if x.op == 'call' and x.target in program.STORES_PC}):
+            for t in p.jump_targets():
                 n = (t + 1) & 0xfffe
                 assert n not in seen; seen.add(n)
                 w('\tdc.w %d' % (n - 65536 if n > 32767 else n))

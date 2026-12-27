@@ -57,11 +57,14 @@ static void decode(const uint8_t *src, uint8_t *dst, int tiles, int size) {
       }
 }
 
+static uint8_t emu_prefixed;
+
 void emu_reset(void) {
   uint8_t in[16];
   memcpy(in, m.in, 16);
   memset(&m, 0, sizeof m);
   memcpy(m.in, in, 16);
+  emu_prefixed = 0;
   m.pins = z80_init(&m.cpu);
 }
 
@@ -180,8 +183,6 @@ uint32_t emu_lockstep(int irq, uint32_t max_ticks) {
 /* Runs until the start of the next vertical blank (line 240). */
 uint32_t emu_frame(void) {
   uint64_t pins = m.pins;
-  static bool in_fetch;
-  static uint8_t prefixed;
   halt_ticks = frame_steps = 0;
   do {
     if (++m.tick >= FRAME_TICKS) m.tick = 0;
@@ -193,13 +194,13 @@ uint32_t emu_frame(void) {
     if (pins & Z80_MREQ) {
       uint16_t a = Z80_GET_ADDR(pins);
       if (pins & Z80_RD) {
-        Z80_SET_DATA(pins, rd(a));
+        uint8_t op = rd(a);
+        Z80_SET_DATA(pins, op);
         uint32_t s = space(a);
         if (pins & Z80_M1) {
-          uint8_t op = rd(a);
-          if (!prefixed) { cur_pc = a; frame_steps++; access_map[s] |= A_OP; if (a == break_pc) break_hits++; }
+          if (!emu_prefixed) { cur_pc = a; frame_steps++; access_map[s] |= A_OP; if (a == break_pc) break_hits++; }
           else access_map[s] |= A_ARG;
-          prefixed = !prefixed && (op == 0xcb || op == 0xed || op == 0xdd || op == 0xfd);
+          emu_prefixed = !emu_prefixed && (op == 0xcb || op == 0xed || op == 0xdd || op == 0xfd);
         } else if ((uint16_t)(a - cur_pc) < 4 && a < 0xc000) {
           access_map[s] |= A_ARG;
         } else {
@@ -222,7 +223,6 @@ uint32_t emu_frame(void) {
       Z80_SET_DATA(pins, 0xff);
     }
   } while (m.tick != VBLANK_TICK);
-  (void)in_fetch;
   m.pins = pins;
   m.frame++;
   return frame_steps;

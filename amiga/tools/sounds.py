@@ -122,8 +122,7 @@ def holes(romdir):
     """what the Z80 code leaves free, in the engine's addresses"""
     p = program.Program(romdir)
     # game_start in rt.s writes a 2-byte offset at each jump_table address (rounded up to even)
-    jumps = {(t + 1) & 0xfffe for v in p.jumps.values() for t in v} | {
-        (x.addr + x.n + 1) & 0xfffe for x in p.code.values() if x.op == 'call' and x.target in program.STORES_PC}
+    jumps = {(t + 1) & 0xfffe for t in p.jump_targets()}
     keep = list(KEEP) + [(a, a + 2) for a in sorted(jumps)]
     segs = []
     for a, b in p.ranges():

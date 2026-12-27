@@ -121,12 +121,13 @@ def trace(e, p, f, state, mem, r):
     loop = lambda l: [x for x in l if x not in (0xf6b, 0xf6d, 0x6268, 0x626b, 0x626c, 0x627f, 0x6282, 0x6283)]
     once = lambda l: [x for k, x in enumerate(l) if not k or l[k - 1] != x]        # a delay loop is one step here
     a, b = once(loop(pcs)), once(loop(path))
+    k = 0
     for k in range(min(len(a), len(b))):
         if a[k] != b[k]:
             print('paths part after', ' '.join('%04X' % x for x in a[max(0, k - 12):k]))
             print('  arcade', ' '.join('%04X' % x for x in a[k:k + 8]), '| 68000', ' '.join('%04X' % x for x in b[k:k + 8]))
             return
-    print('same path, %d and %d instructions' % (len(a), len(b)), ' '.join('%04X' % x for x in max(a, b, key=len)[k - 5:][:80]))
+    print('same path, %d and %d instructions' % (len(a), len(b)), ' '.join('%04X' % x for x in max(a, b, key=len)[max(0, k - 5):][:80]))
 
 
 def main():
@@ -151,7 +152,7 @@ def main():
         d = compare(e, p, s, s68)
         if d:
             print('step %d differs:' % f)
-            for x in d: print('  ', x, '' if x[4] != ':' else 'written by %04X' % e.last_writer[int(x[:4], 16)])
+            for x in d: print('  ', x, '' if len(x) <= 4 or x[4] != ':' else 'written by %04X' % e.last_writer[int(x[:4], 16)])
             trace(e, p, f, state, mem, r)
             return 1
     print('%d steps the same' % frames)

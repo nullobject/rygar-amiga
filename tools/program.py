@@ -129,6 +129,11 @@ class Program:
             e = a + self.code[a].n
         return out + [(s, e)]
 
+    def jump_targets(self):
+        """all Z80 addresses mapped by jump_table (jp (hl) targets and STORES_PC continuations)"""
+        return sorted({t for v in self.jumps.values() for t in v} |
+                      {x.addr + x.n for x in self.code.values() if x.op == 'call' and x.target in STORES_PC})
+
 
 # `ex (sp),hl` that changes a return address: site -> the new one
 EX_RET = {0x2ee3: 0x2851}
