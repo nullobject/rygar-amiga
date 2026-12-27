@@ -2016,14 +2016,16 @@ static SMALL void options(void) {
  * (C03A) and the start button, and gets them */
 #define CREDITS (*Z80(0xc03a))
 static SMALL u16 attract(void) { return !(*Z80(0xc029) & 1) || *Z80(0xc02e) & 0x20; } /* title, scores, story or demo */
+static SMALL u16 story(void) { return !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM); }
 
-/* until the game is on, about 50 steps, nothing is drawn: it would show the credits and ask for the start button */
+/* until the game takes the credit and begins the story: nothing is drawn while it would ask for start */
 static SMALL void start_game(u16 two) {
   u16 n;
   INPUTS[0] = INPUTS[1] = 0;
   INPUTS[4] = two ? 1 : 2;
+  CREDITS = two ? 2 : 1;
   no_sprites = 1;
-  for (n = 0; n < 300 && attract(); n++) { CREDITS = two ? 2 : 1; game_tick_c(); }
+  for (n = 0; n < 300 && CREDITS; n++) game_tick_c();
 }
 
 /* the texts about coins. All keep their length */
@@ -2058,7 +2060,9 @@ static SMALL u16 inputs(u16 last, u16 gone) {
   CREDITS = 0;
   /* INSERT COIN in the demo and below THE END, where nothing can be started yet */
   put_text(0x5614, attract() ? "PRESS FIRE " : "           ");
-  if (attract()) {
+  if (story()) {
+    if (hit & (FIRE | KEY_1 | KEY_2)) INPUTS[4] = 3; /* a second push skips the story */
+  } else if (attract()) {
     if (hit & (FIRE | KEY_1 | KEY_2)) {
       start_game(hit & KEY_2);
       last = pad_at = vblanks;
