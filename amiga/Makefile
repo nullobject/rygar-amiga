@@ -30,7 +30,7 @@ endif
 
 ADF = build/rygar.adf
 HD = build/hd/rygar
-OBJ = build/start.o build/main.o build/palettes.o build/audio.o build/sound_data.o
+OBJ = build/start.o build/main.o build/ui.o build/palettes.o build/audio.o build/sound_data.o
 GAME = ../build/game68k.s
 SAMPLES = ../out/samples/starts.pkl
 EMU = ../tools/rygar_emu.py ../tools/rygar_core.c
