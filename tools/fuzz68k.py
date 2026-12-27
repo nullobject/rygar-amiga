@@ -36,7 +36,7 @@ class Pair:
         except RuntimeError as x: d = [str(x)]
         if d:
             print('step %d differs (%s):' % (f, ' '.join(keys)))
-            for x in d: print('  ', x, 'written by %04X' % e.last_writer[int(x[:4], 16)] if x[4] == ':' else '')
+            for x in d: print('  ', x, 'written by %04X' % e.last_writer[int(x[:4], 16)] if len(x) > 4 and x[4] == ':' else '')
             V.trace(e, p, f, self.state, self.mem, r)
             raise SystemExit(1)
         self.f += 1

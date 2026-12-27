@@ -73,6 +73,8 @@ ldir:
 	sub.w	d3,d5			; the distance
 	add.w	d1,d3
 	add.w	d1,d2
+	tst.w	d1
+	beq.s	.bytes
 	cmp.w	#1,d5
 	beq.s	.fill
 	cmp.w	#4,d5
@@ -104,11 +106,12 @@ ldir:
 	rts
 
 .fill:	move.b	(a0),d5
-	move.w	d5,-(sp)
-	move.b	1(sp),(sp)
-	move.w	(sp),d5
+	move.w	d5,d7
+	lsl.w	#8,d5
+	move.b	d7,d5
+	move.w	d5,d7
 	swap	d5
-	move.w	(sp)+,d5
+	move.w	d7,d5
 	move.w	a1,d7
 	btst	#0,d7
 	beq.s	.feven
@@ -130,7 +133,7 @@ ldir:
 	dbra	d1,.fbyte
 	bra.s	.done
 
-; (DE)- = (HL)-, BC times
+; (DE)- = (HL)-, BC times (fixed/RAM source only; verified by transz80.py)
 lddr:
 	lea	1(a4,d3.w),a0
 	lea	1(a4,d2.w),a1
