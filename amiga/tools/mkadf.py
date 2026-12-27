@@ -9,9 +9,10 @@ sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for 
 import rygar_emu
 
 R = rygar_emu.load_roms(sys.argv[1])
-prog = open(sys.argv[2], 'rb').read()
+with open(sys.argv[2], 'rb') as f: prog = f.read()
 room = 0x20000 - 0x1000 - len(prog)
-sym = {n: int(a, 16) for a, n in (l.split(':') for l in open(os.path.splitext(sys.argv[2])[0] + '.sym').read().split())}
+with open(os.path.splitext(sys.argv[2])[0] + '.sym') as f:
+    sym = {n: int(a, 16) for a, n in (l.split(':') for l in f.read().split())}
 if room < 0: sys.exit('program too large by %d bytes' % -room)
 if sym['_end'] > 0xfd000: sys.exit('variables too large by %d bytes' % (sym['_end'] - 0xfd000))
 print('%d bytes left for the program, %d for variables' % (room, 0xfd000 - sym['_end']))
@@ -21,7 +22,7 @@ put(0x1000, prog)
 put(0x20000, R['banked'])
 put(0x28000, R['fixed'][0x8000:])
 put(0x30000, R['fixed'][:0x8000])
-s, p = open(os.path.dirname(os.path.abspath(sys.argv[2])) + '/sound_chip.bin', 'rb').read(), 0
+with open(os.path.dirname(os.path.abspath(sys.argv[2])) + '/sound_chip.bin', 'rb') as f: s, p = f.read(), 0
 while p < len(s):                               # waves and samples over the Z80 code, see sounds.py
     a, n = int.from_bytes(s[p:p + 4], 'big'), int.from_bytes(s[p + 4:p + 8], 'big')
     put(a, s[p + 8:p + 8 + n]); p += 8 + n
@@ -32,7 +33,7 @@ put(0x80000, R['spr'])
 body = bytes(mem[0x1000:])
 d = os.path.dirname(os.path.abspath(sys.argv[4]))
 subprocess.check_call(['vasmm68k_mot', '-quiet', '-m68000', '-Fbin', '-DPROGSIZE=%d' % len(body), '-o', d + '/boot.bin', sys.argv[3]])
-b = bytearray(open(d + '/boot.bin', 'rb').read().ljust(1024, b'\0'))
+with open(d + '/boot.bin', 'rb') as f: b = bytearray(f.read().ljust(1024, b'\0'))
 s = 0
 for i in range(0, 1024, 4):
     s += int.from_bytes(b[i:i + 4], 'big')
@@ -40,6 +41,6 @@ for i in range(0, 1024, 4):
 b[4:8] = (~s & 0xffffffff).to_bytes(4, 'big')
 disk = bytes(b) + body
 print('%d KB of 880 used' % (len(disk) // 1024))
-open(sys.argv[4], 'wb').write(disk.ljust(901120, b'\0'))
-open(d + '/rygar.img', 'wb').write(body)
+with open(sys.argv[4], 'wb') as f: f.write(disk.ljust(901120, b'\0'))
+with open(d + '/rygar.img', 'wb') as f: f.write(body)
 subprocess.check_call(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-kick1hunks', '-nosym', '-DHD', '-DPROGSIZE=%d' % len(body), '-I' + d, '-o', sys.argv[5], sys.argv[3]])

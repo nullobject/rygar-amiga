@@ -83,7 +83,9 @@ def layers(e, sun=False):
 
 def samples(r):
     """a round's states: its scenery's, and those of the temples at its two ends"""
-    load = lambda n: pickle.load(open(os.path.join(rygar_emu.ROOT, 'out', 'samples', n), 'rb'))
+    def load(n):
+        with open(os.path.join(rygar_emu.ROOT, 'out', 'samples', n), 'rb') as f:
+            return pickle.load(f)
     S = load('r%02d.pkl' % r)
     S = S[::max(1, len(S) // 30)]
     ends = (load('t%02d.pkl' % (r - 1))[1][::3] if 0 < r < 27 else []) + (load('t%02d.pkl' % r)[0][1::2] if r < 26 else [])
@@ -360,38 +362,58 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
             if len(c):
                 for ci in range(nc):
                     pk = np.vstack([fixed, row_cands[k][ci]])
-                    u[ci] = (dist(c, pk).min(1) * w).sum() + flat_cost_row(k, pk)
+                    u[ci] = (dist(c, pk).min(1) * w).sum() + .25 * flat_cost_row(k, pk)
             unary.append(u)
 
-        dp = [unary[0].copy()]
-        back = [np.zeros(len(unary[0]), dtype=int)]
-        for k in range(1, 16):
-            prev_c, cur_c = row_cands[k - 1], row_cands[k]
+        def seam_pair(ka, kb):
+            prev_c, cur_c = row_cands[ka], row_cands[kb]
             np_, nc = len(prev_c), len(cur_c)
-            if (k - 1, k) in seam_map:
-                sc, sw = seam_map[(k - 1, k)]
-                pa_m = np.empty((len(sc), np_, 3))
-                for i in range(np_):
-                    p = np.vstack([fixed, prev_c[i]])
-                    pa_m[:, i, :] = p[dist(sc, p).argmin(1)] @ M
-                pb_m = np.empty((len(sc), nc, 3))
-                for j in range(nc):
-                    p = np.vstack([fixed, cur_c[j]])
-                    pb_m[:, j, :] = p[dist(sc, p).argmin(1)] @ M
-                pair = ((sw[:, None] * (pa_m ** 2).sum(2)).sum(0)[:, None]
-                        + (sw[:, None] * (pb_m ** 2).sum(2)).sum(0)[None, :]
-                        - 2.0 * np.einsum('s,sic,sjc->ij', sw, pa_m, pb_m))
-                pair = np.maximum(pair, 0.0)
-            else:
-                pair = np.zeros((np_, nc))
-            tot = dp[-1][:, None] + pair + unary[k][None, :]
-            bi = tot.argmin(0)
-            dp.append(tot[bi, np.arange(nc)])
-            back.append(bi)
+            if (ka, kb) not in seam_map:
+                return np.zeros((np_, nc))
+            sc, sw = seam_map[(ka, kb)]
+            pa_m = np.empty((len(sc), np_, 3))
+            for i in range(np_):
+                p = np.vstack([fixed, prev_c[i]])
+                pa_m[:, i, :] = p[dist(sc, p).argmin(1)] @ M
+            pb_m = np.empty((len(sc), nc, 3))
+            for j in range(nc):
+                p = np.vstack([fixed, cur_c[j]])
+                pb_m[:, j, :] = p[dist(sc, p).argmin(1)] @ M
+            pair = ((sw[:, None] * (pa_m ** 2).sum(2)).sum(0)[:, None]
+                    + (sw[:, None] * (pb_m ** 2).sum(2)).sum(0)[None, :]
+                    - 2.0 * np.einsum('s,sic,sjc->ij', sw, pa_m, pb_m))
+            return np.maximum(pair, 0.0)
 
         choice = [0] * 16
-        choice[15] = int(dp[15].argmin())
-        for k in range(15, 0, -1): choice[k - 1] = int(back[k][choice[k]])
+        if (15, 0) in seam_map:
+            n0 = len(unary[0])
+            dp_c = np.full((n0, n0), 1e30)
+            dp_c[np.arange(n0), np.arange(n0)] = unary[0]
+            back_c = [None]
+            for k in range(1, 16):
+                pair = seam_pair(k - 1, k)
+                nc = len(unary[k])
+                tot = dp_c[:, :, None] + pair[None, :, :] + unary[k][None, None, :]
+                bi = tot.argmin(1)
+                dp_c = tot[np.arange(n0)[:, None], bi, np.arange(nc)[None, :]]
+                back_c.append(bi)
+            total = dp_c + seam_pair(15, 0).T
+            s0, s15 = np.unravel_index(int(total.argmin()), total.shape)
+            choice[15] = int(s15)
+            for k in range(15, 0, -1):
+                choice[k - 1] = int(back_c[k][s0, choice[k]])
+        else:
+            dp = [unary[0].copy()]
+            back = [np.zeros(len(unary[0]), dtype=int)]
+            for k in range(1, 16):
+                pair = seam_pair(k - 1, k)
+                nc = len(unary[k])
+                tot = dp[-1][:, None] + pair + unary[k][None, :]
+                bi = tot.argmin(0)
+                dp.append(tot[bi, np.arange(nc)])
+                back.append(bi)
+            choice[15] = int(dp[15].argmin())
+            for k in range(15, 0, -1): choice[k - 1] = int(back[k][choice[k]])
         flex = np.array([row_cands[k][choice[k]] for k in range(16)], float)
         has = [len(row_items[k][0]) > 0 for k in range(16)]
         for k in range(16):
@@ -461,7 +483,7 @@ def colours(e, r, S, ends, hud, gpal):
     back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
     if r in SUN: back = [np.vstack([x, sky]) if x is not None else None for x in back]
     for k in range(16):                 # rows that never showed: like the nearest one
-        if back[k] is None: back[k] = next(back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None)
+        if back[k] is None: back[k] = next((back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None), np.zeros((8, 3), int))
     return usual, front, back
 
 
@@ -498,7 +520,8 @@ def main():
             prev.append(np.hstack([a, o]))
     h = fit(*count(np.concatenate(hud)), 16, [(0, 0, 0)])
     w = lambda c: b''.join(int(x[0] << 8 | x[1] << 4 | x[2]).to_bytes(2, 'big') for x in np.clip(c, 0, 15))
-    open(sys.argv[2], 'wb').write(b''.join(w(x) for x in out) + w(h))
+    with open(sys.argv[2], 'wb') as f:
+        f.write(b''.join(w(x) for x in out) + w(h))
     if prev:
         from PIL import Image
         while len(prev) % 4: prev.append(prev[-1] * 0)
