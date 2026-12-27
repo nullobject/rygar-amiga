@@ -57,14 +57,16 @@ def notes_of(a):
 
 
 def notes_used(romdir):
-    """(instrument -> Counter of key-on (fnum, block), instrument -> highest Hz incl. legato)"""
-    used, top = collections.defaultdict(collections.Counter), {}
+    """(instrument -> Counter of key-on (fnum, block), instrument -> (min_hz, max_hz) incl. legato)"""
+    used, span = collections.defaultdict(collections.Counter), {}
     sound.lib()
     with multiprocessing.Pool() as p:
         for n, all_n in p.imap_unordered(notes_of, [(romdir, c) for c in range(0x3b, 0, -1)]):
             for i, f, b in n: used[i][f, b] += 1
-            for i, f, b in all_n: top[i] = max(top.get(i, 0.0), hz(f, b))
-    return used, top
+            for i, f, b in all_n:
+                h = hz(f, b); lo, hi = span.get(i, (h, h))
+                span[i] = (min(lo, h), max(hi, h))
+    return used, span
 
 
 def hz(fnum, block): return fnum * 2. ** (block - 20) * sound.RATE
@@ -83,11 +85,12 @@ def resample(x, n):
     return np.fft.irfft(f, n) * n / len(x)
 
 
-def instrument(L, regs, used, top_hz=None):
+def instrument(L, regs, used, span=None):
     """-> dict(cycles per wave unit, frequency ratio, stages: [(frame, wave)], env, release)"""
     notes = used or collections.Counter({(0x183, 3): 1})
     order = sorted(notes.elements(), key=lambda n: hz(*n)); fnum, block = order[len(order) // 2]
-    top = max(hz(*order[-1]), top_hz or 0.0)
+    lo_hz = min(hz(*order[0]), span[0]) if span else hz(*order[0])
+    top = max(hz(*order[-1]), span[1]) if span else hz(*order[-1])
     n = 100 * FRAME
     x, env = one_note(L, regs, fnum, block, n)
     f = hz(fnum, block); mm, mc = MULT[regs[0] & 15], MULT[regs[1] & 15]
@@ -120,17 +123,16 @@ def instrument(L, regs, used, top_hz=None):
     # the table ends when nothing changes any more
     end = 100
     while end > 1 and steps[end - 1] == steps[end - 2]: end -= 1
-    if white:
-        noise = 4 if release < 16 else 2                           # 1024B or 512B random offset range
-        sr = min(16800.0, 26500.0 * f / top)
-        size = 512 + noise * 256
-        need = int(round(sound.RATE * size / sr))
+    if white and release < 16:
+        # sustained white noise (waterfall): boot-filled 8 KB white noise buffer at 28.6 kHz (0 CPU, 0 chip ROM)
+        sr = PAL / 124.0
         mn = int(steps.min())
         loud_i = [i for i in range(100) if steps[i] <= mn + 2]
-        a = int(min(max(at[loud_i[0]], 0), n - need - 2))
-        t = a + np.arange(need)
-        g = x[t] * 10 ** ((env[t, 1] if not add else env[t].min(1)) * .1875 / 20)
-        return dict(unit=unit, cycles=1, size=size, chunk=512, levels=1, from_=[0], waves=[g], env=steps[:end], release=release, f=f, noisy=True, noise=noise, sr=sr, osc=(regs[0], regs[1], regs[2], regs[3], regs[8], noise))
+        a = int(min(max(at[loud_i[0]], 0), n - 16384))
+        seg = x[a:] * 10 ** (env[a:, 1] * .1875 / 20)
+        ref_rms = float(np.sqrt(np.mean(seg ** 2) * min(1.0, sr / sound.RATE)))
+        # uniform signed bytes have RMS = 1/sqrt(3) = 0.5774 full-scale
+        return dict(unit=unit, cycles=1, size=8192, chunk=8192, levels=1, from_=[0], waves=[], env=steps[:end], release=release, f=f, noisy=True, noise=1, sr=sr, osc=None, white_rms=ref_rms)
     cycles = max(1, round(512 * f * unit / 14000)) if noisy else 1
     def cut(fr):
         """the wave at a frame: some cycles of the note itself, its volume taken out"""
@@ -142,17 +144,24 @@ def instrument(L, regs, used, top_hz=None):
         s = np.abs(np.fft.rfft(g))[1:33]; return s / (np.linalg.norm(s) + 1e-9)
     alive = [i for i in range(100) if steps[i] < 60]
     last = max(alive) if alive else 0
-    stages = [0]
+    # slow-attack instruments are near-silent at frame 0: cut stage 0 once the envelope is audible
+    mn = int(steps.min())
+    audible = next((i for i in range(100) if steps[i] <= mn + 12), int(np.argmin(steps)))
+    stages, cut_at = [0], [audible if steps[0] > mn + 20 else 0]
     if not noisy:
-        for i in range(1, last + 1):
-            if len(stages) < 4 and np.linalg.norm(spectrum(cut(i)) - spectrum(cut(stages[-1]))) > .28 * (1 + .25 * len(stages)): stages.append(i)
-    waves = [cut(int(np.argmin(steps)) if noisy else i) for i in stages]
-    # samples in a wave: about 12000 a second at the usual note, 28000 at most for the highest
+        for i in range(cut_at[0] + 1, last + 1):
+            if len(stages) < 4 and np.linalg.norm(spectrum(cut(i)) - spectrum(cut(cut_at[-1]))) > .28 * (1 + .25 * len(stages)):
+                stages.append(i); cut_at.append(i)
+    waves = [cut(int(np.argmin(steps)) if noisy else i) for i in cut_at]
+    # samples in a wave: about 12000 a second at the usual note, 28000 at most for the highest;
+    # single-stage deep-bass instruments go up to 512 samples so low notes stay above ~9 kHz without aliasing
+    max_sz = 512 if (not noisy and len(waves) == 1 and lo_hz * unit < 25 and 512 * top * unit <= 28000) else 128
     size = 512 if noisy else 16
-    while not noisy and size < 128 and size * f * unit < 11000: size *= 2
+    while not noisy and size < max_sz and size * lo_hz * unit < 11000: size *= 2
     levels = 1
     while size * top * unit / cycles / 2 ** (levels - 1) > 28000 and size >> levels >= 8: levels += 1
-    return dict(unit=unit, cycles=cycles, size=size, chunk=size, levels=levels, from_=stages, waves=waves, env=steps[:end], release=release, f=f, noisy=noisy, noise=0, sr=None, osc=None)
+    osc = (regs[0], regs[1], regs[2], regs[3], regs[8], size, levels) if (not noisy and len(waves) == 1 and size >= 256) else None
+    return dict(unit=unit, cycles=cycles, size=size, chunk=size, levels=levels, from_=stages, waves=waves, env=steps[:end], release=release, f=f, noisy=noisy, noise=0, sr=None, osc=osc, white_rms=None)
 
 
 def holes(romdir):
@@ -194,8 +203,8 @@ def main():
     romdir, out = sys.argv[1:3]
     R = rygar_emu.load_roms(romdir); rom = R['snd']; L = sound.lib()
     w = lambda a: rom[a] | rom[a + 1] << 8
-    used, top = notes_used(romdir)
-    ins = [instrument(L, rom[w(0x660 + 2 * i):w(0x660 + 2 * i) + 9], used.get(i), top.get(i)) for i in range(INSTRUMENTS)]
+    used, span = notes_used(romdir)
+    ins = [instrument(L, rom[w(0x660 + 2 * i):w(0x660 + 2 * i) + 9], used.get(i), span.get(i)) for i in range(INSTRUMENTS)]
     free = holes(romdir); chip = []
     def put(data, a):
         chip.append((a, bytes(data)))
@@ -207,18 +216,18 @@ def main():
     s8 = lambda x: np.clip(np.round(x), -127, 127).astype(np.int8).tobytes()
     c = ['#ifdef HOST\n#include "host.h"\n#else\n#include "hw.h"\n#endif\n#include "audio.h"']
     # the long waves first, then the samples: both need the larger holes
-    gain = [127 / max(np.abs(x).max() for x in q['waves']) for q in ins]
+    gain = [127.0 if q['noise'] else 127 / max(np.abs(x).max() for x in q['waves']) for q in ins]
     waves = lambda i, q: [place(s8(resample(x, q['size'] >> l) * gain[i])) for x in q['waves'] for l in range(q['levels'])]
     at, shared = {}, {}
-    for i, q in sorted(((i, q) for i, q in enumerate(ins) if q['noisy']), key=lambda x: -x[1]['size']):
+    for i, q in sorted(((i, q) for i, q in enumerate(ins) if (q['noisy'] or q['size'] >= 256) and not q['noise']), key=lambda x: -x[1]['size']):
         if q['osc'] is not None and q['osc'] in shared:
             at[i] = shared[q['osc']]
             continue
         at[i] = waves(i, q)
-        if q['noise']:
-            assert q['levels'] == 1 and len(at[i]) == 1
-            assert (at[i][0] >> 16) == ((at[i][0] + q['size'] - 1) >> 16), i
+        if q['osc'] is not None:
             shared[q['osc']] = at[i]
+    for i, q in enumerate(ins):
+        if q['noise']: at[i] = []
     # the samples: pieces of 340 bytes or more last two frames
     clips = [(0, 0x600), (0x600, 0xc00), (0x1a00, 0x4000)]; pieces, samples = [], []
     for a, b in clips:
@@ -245,20 +254,20 @@ def main():
         assert all(n >= 340 for i, n in plan)
         samples.append((first, len(pieces) - first))
         print('sample %04x: %d bytes in %d pieces' % (a, len(x), len(pieces) - first))
-    at.update({i: waves(i, q) for i, q in enumerate(ins) if not q['noisy']})
+    at.update({i: waves(i, q) for i, q in enumerate(ins) if i not in at})
     silence = place(bytes(2)); wave_at, structs = [], []
     for i, q in enumerate(ins):
         first, g = len(wave_at), gain[i]
         wave_at += at[i]
         # the volume that scaling the wave to 127 takes away: a full operator is 1
-        fix = round(-20 * np.log10(127 / g) / .75) + HEADROOM
+        fix = (round(20 * np.log10((1 / np.sqrt(3)) / q['white_rms']) / .75) if q['noise'] else round(-20 * np.log10(127 / g) / .75)) + HEADROOM
         env = np.clip(q['env'] + fix, 0, SILENT)
         fr = (q['from_'] + [0] * 4)[:4]
         scale = round(4096 * 64 * q['f'] / q['sr']) if q['sr'] else round(4096 * 64 * q['cycles'] / (q['size'] * q['unit']))
         assert scale < 65536, i
         c.append('static const u8 env%d[] = {%s};' % (i, ','.join(map(str, env))))
-        structs.append('{%d, %d, %d, %d, %d, %d, %d, %d, env%d, {%s}}' % (scale, q['chunk'] // 2, q['levels'], len(q['waves']), first, len(env), q['release'], q['noise'], i, ','.join(map(str, fr))))
-        tag = ', white(%dB)' % q['size'] if q['noise'] else ', noise' if q['noisy'] else ''
+        structs.append('{%d, %d, %d, %d, %d, %d, %d, %d, env%d, {%s}}' % (scale, q['chunk'] // 2, q['levels'], max(1, len(q['waves'])), first, len(env), q['release'], q['noise'], i, ','.join(map(str, fr))))
+        tag = ', white(8KB)' if q['noise'] else ', noise' if q['noisy'] else ''
         print('%2d: %5.0f Hz x %-3g %4d samples, %d levels, stages at %s, %2d frames, release %d%s' % (i, q['f'], q['unit'], q['size'], q['levels'], q['from_'], len(env), q['release'], tag))
     assert len(wave_at) < 256
     c.append('const struct instrument instruments[] = {\n  %s};' % ',\n  '.join(structs))

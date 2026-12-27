@@ -1939,6 +1939,7 @@ SMALL int main(void) {
 #ifdef BENCH
   bench_kept = bench_at = (u16 *)m; m += BENCH_KEEP * 22;
 #endif
+  white_at = (u32)m; m += WHITE_BYTES;
   bob_start = m;
   if (bob_start + 12 * 256 > (u8 *)BOB_POOL_END) for (;;) REG(0x180) = 0xf00;
   INPUTS[6] = 0; INPUTS[7] = 4; INPUTS[8] = 0; INPUTS[9] = 8;

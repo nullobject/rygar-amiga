@@ -224,7 +224,7 @@ static struct voice {
   u8 sample;        /* playing one: 1, or 2 when only silence is to come */
 } voices[4];
 
-static u16 noise_rng;
+u32 white_at;
 
 #define AUD(v, r) REG(0xa0 + ((v) << 4) + (r))
 #define AUDP(v) REGP(0xa0 + ((v) << 4))
@@ -325,9 +325,14 @@ static void show(u8 v, struct fm *f) {
     if (o->stage != stage || o->level != level) {
       o->stage = stage;
       o->level = level;
-      AUD(v, 4) = i->words >> level;
-      for (level += i->first, stage &= 3; stage; stage--) level += i->levels;
-      AUDP(v) = wave_at[level];
+      if (i->noise) {
+        AUD(v, 4) = WHITE_BYTES / 2;
+        AUDP(v) = white_at;
+      } else {
+        AUD(v, 4) = i->words >> level;
+        for (level += i->first, stage &= 3; stage; stage--) level += i->levels;
+        AUDP(v) = wave_at[level];
+      }
     }
   }
 same:
@@ -366,10 +371,26 @@ static void share(void) {
 
 void audio_init(void) {
   u8 i;
+  u32 s = 0x12345679;
+  u16 n;
   changed = 1;
   story_bgm = 0;
   run_wait = run_gone = vb_part = vb_passed = 0;
-  noise_rng = 0xace1;
+  if (white_at) {
+#ifdef HOST
+    u8 *p = (u8 *)(mem + white_at);
+    for (n = WHITE_BYTES / 4; n; n--) {
+      s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+      *p++ = (u8)(s >> 24); *p++ = (u8)(s >> 16); *p++ = (u8)(s >> 8); *p++ = (u8)s;
+    }
+#else
+    u32 *p = (u32 *)white_at;
+    for (n = WHITE_BYTES / 4; n; n--) {
+      s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+      *p++ = s;
+    }
+#endif
+  }
   for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
   for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; fm[i].sound = instruments; }
   for (i = 0; i < 4; i++) quiet(i);
@@ -418,13 +439,4 @@ void audio_vblank(void) {
     }
     vb_passed = 0;
   }
-  for (v = 0; v < 4; v++)
-    if (voices[v].channel >= 0) {
-      const struct instrument *i = fm[voices[v].channel].sound;
-      if (i->noise) {
-        if (noise_rng & 1) noise_rng = (noise_rng >> 1) ^ 0xb400;
-        else noise_rng >>= 1;
-        AUDP(v) = wave_at[i->first] + (noise_rng & (((u16)i->noise << 8) - 2));
-      }
-    }
 }

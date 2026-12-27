@@ -1,16 +1,18 @@
 /* audio.c on the build machine, with a Paula: see tools/checksound.py */
+#include <stdint.h>
 #include <string.h>
+static int8_t mem[0x100000];
 #include "../src/audio.c"
 #include "../build/sound_data.c"
 
 u16 regs[256]; u32 ptrs[4];
-static int8_t mem[0x100000];
 static struct { u32 at; int left, frac; } dma[4];
 static u16 intreq;
 
 void host_init(void) {
   memset(fm, 0, sizeof fm); memset(tracks, 0, sizeof tracks); memset(dma, 0, sizeof dma); memset(live, 0, sizeof live);
   queue_in = queue_out = mode = 0; changed = 1; intreq = 0;
+  white_at = 0xe0000;
   audio_init();
 }
 void host_mem(u32 a, const int8_t *p, int n) { memcpy(mem + a, p, n); }

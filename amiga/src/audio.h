@@ -9,7 +9,7 @@ struct instrument {
   u8 levels;
   u8 stages, first; /* timbres one after the other, from wave_at[first] */
   u8 frames, release; /* length of env; what the volume loses in a frame, in 1/8 of a step */
-  u8 noise;       /* 0, or random offset range in 256-byte pages for aperiodic white noise */
+  u8 noise;       /* 1: play the boot-filled WHITE_BYTES buffer in white_at */
   const u8 *env;  /* attenuation by frame, in steps of 0.75 dB; the last one stays */
   u8 from[4];     /* the frame each stage starts */
 };
@@ -27,7 +27,9 @@ extern const struct sample samples[];
 #define SONG_TABLE 0x7cb
 #define SILENT 80                    /* no sound from this attenuation on */
 #define SAMPLE_PERIOD 426
+#define WHITE_BYTES 8192             /* 0.29 s @ 28.6 kHz, filled once in audio_init() */
 extern const u32 silence;
+extern u32 white_at;
 
 void audio_init(void);
 void audio_vblank(void);

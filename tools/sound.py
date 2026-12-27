@@ -48,8 +48,8 @@ class Board:
 
 def save(name, x, rate):
     with wave.open(name, 'wb') as w:
-        w.setparams((x.ndim, 2, int(rate), 0, 'NONE', ''))
-        w.writeframes((np.clip(x.T, -1, 1) * 32767).astype('<i2').tobytes())
+        w.setparams((1 if x.ndim == 1 else x.shape[1], 2, int(rate), 0, 'NONE', ''))
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype('<i2').tobytes())
 
 
 def main():
