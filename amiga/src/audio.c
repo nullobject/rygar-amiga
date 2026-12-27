@@ -48,6 +48,9 @@ static struct track {
   s8 transpose;
   u16 at, length, left, sounding, loop, ret;
 } tracks[18]; /* music, effects */
+#if !defined(HOST) && !defined(__VBCC__) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(struct track) == 24 && __builtin_offsetof(struct track, at) == 12, "checkengine.py track.at offset");
+#endif
 static struct track *live[19]; /* the active ones, and 0 */
 
 static volatile u8 queue[32];

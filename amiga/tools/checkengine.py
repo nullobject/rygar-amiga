@@ -5,8 +5,9 @@ playback, options screen round-trip, and title -> story -> stage 1 transitions a
 usage: checkengine.py romdir
 """
 import os, re, struct, sys
-sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
-import sim
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, '../../tools')]
+import fuzz68k, rygar_emu, sim
 
 BUILD = sim.BUILD
 
@@ -252,12 +253,149 @@ def check_palettes_roundtrip():
     print('palettes: 30 sets pack/unpack round-trip and pen-0 invariants valid')
 
 
+def z80_write(s, a, v):
+    s.mem.w8(0x30000 + ((a ^ 0x8000) - 0x8000), v)
+
+
+def enter_stage1(s):
+    while s.pictures < 40: s.run(1)
+    s.fire = True; s.run(4); s.fire = False
+    for f in range(250):
+        if f == 100: s.fire = True
+        if f == 104: s.fire = False
+        s.run(1)
+        if (s.z80(0xc029)[0] & 1) and sum(1 for b in s.z80(0xd800, 512) if b) > 100:
+            return
+    raise AssertionError('failed to enter stage 1')
+
+
+def check_hud_negative_y(romdir):
+    """Verify off-top sprites (s[3] & 0x20, y = -24) do not bleed onto the bottom HUD strip."""
+    s = sim.Sim(romdir)
+    while s.pictures < 40: s.run(1)
+    hud_before = s.picture()[214:230].copy()
+    # Pick a sprite tile with non-zero pixels so a real HUD overlap would visibly change pixels.
+    spr_rom = rygar_emu.load_roms(romdir)['spr']
+    tile_idx = next(i for i in range(0, 256, 16) if any(spr_rom[i * 32:(i + 16) * 32]))
+    slot0 = 0x30000 - 0x2000  # Z80 0xE000 (slot 0, preserved on title screen and tracked by hud_list[0])
+    # 1. Negative Y: s[4] = 232 with bit 5 of s[3] set -> y = 232 - 256 = -24 (off top, must NOT touch bottom HUD).
+    s.mem.w_block(slot0, bytes([0x04 | ((tile_idx >> 4) & 0xf0), tile_idx & 0xff, 0x02, 0x21, 232, 100, 0, 0]))
+    s.run(6)
+    hud_neg = s.picture()[214:230]
+    if '_hud_cover' in s.sym:
+        assert sum(s.mem.r_block(s.sym['_hud_cover'], 5 * 32)) == 0, 'negative-Y sprite marked hud_cover'
+    assert (hud_neg == hud_before).all(), 'negative-Y sprite bled onto bottom HUD strip'
+    # 2. Control: same sprite with positive Y (s[3] bit 5 clear -> y = +232) MUST mark hud_cover and draw onto bottom HUD.
+    s.mem.w_block(slot0, bytes([0x04 | ((tile_idx >> 4) & 0xf0), tile_idx & 0xff, 0x02, 0x01, 232, 100, 0, 0]))
+    s.run(6)
+    hud_pos = s.picture()[214:230]
+    if '_hud_cover' in s.sym:
+        assert sum(s.mem.r_block(s.sym['_hud_cover'], 5 * 32)) > 0, 'positive-Y HUD sprite did not mark hud_cover'
+    assert not (hud_pos == hud_before).all(), 'positive-Y control sprite did not render on bottom HUD'
+    print('HUD clipping: negative-Y sprite ignored, positive-Y control rendered')
+
+
+def check_pool_flushes(romdir):
+    """Force TILE_POOL and bob_pool overflows during gameplay and verify hash tables stay orphan-free."""
+    s = sim.Sim(romdir)
+    need = ('_pool', '_pool_start', '_bob_pool', '_bob_start', '_fg', '_bg', '_bob_key', '_hard_key')
+    if not all(k in s.sym for k in need):
+        print('pool flushes: skipped (static symbols absent)')
+        return
+    enter_stage1(s)
+    z80_write(s, 0xc0ee, 4)  # invincible while scrolling
+    s.joy = 2
+    s.run(20)
+    # Push both pools right to their limits; turn left + jump + walk right + fire so new tiles, hard_strips, and bobs trigger flushes.
+    p_start = s.mem.r32(s.sym['_pool_start'])
+    b_start = s.mem.r32(s.sym['_bob_start'])
+    s.mem.w32(s.sym['_pool'], p_start + 0xc000 - 48)
+    s.mem.w32(s.sym['_bob_pool'], 0xec800 - 32)
+    s.joy = 1; s.button2 = True; s.run(6)
+    s.button2 = False; s.fire = True; s.run(6)
+    s.fire = False; s.joy = 2; s.run(60)
+    p_now = s.mem.r32(s.sym['_pool'])
+    b_now = s.mem.r32(s.sym['_bob_pool'])
+    assert p_start < p_now < p_start + 0xc000 - 48, f'TILE_POOL did not flush and repopulate ({p_now:#x})'
+    assert b_start < b_now < 0xec800 - 32, f'bob_pool did not flush and repopulate ({b_now:#x})'
+
+    # Verify every populated hash-table entry is reachable via linear probing from its true initial hash.
+    for name in ('_fg', '_bg'):
+        keys = [s.mem.r16(s.sym[name] + 1060 + 2 * i) for i in range(1024)]
+        for i, key in enumerate(keys):
+            if key == 0xffff: continue
+            h = ((key & 1023) ^ ((key >> 10) << 6)) & 1023
+            while keys[h] != key:
+                assert keys[h] != 0xffff, f'{name}.key[{i}]={key:#x} orphaned after flush_tiles'
+                h = (h + 1) & 1023
+    bkeys = [s.mem.r32(s.sym['_bob_key'] + 4 * i) for i in range(512)]
+    for i, key in enumerate(bkeys):
+        if not key: continue
+        code, flip, colour = key & 0x1fff, (key >> 13) & 7, (key >> 16) & 15
+        h = (code ^ (code >> 6) ^ (colour << 4) ^ (flip << 7)) & 511
+        while bkeys[h] != key:
+            assert bkeys[h] != 0, f'bob_key[{i}]={key:#x} orphaned after flush_bobs'
+            h = (h + 1) & 511
+    hkeys = [s.mem.r32(s.sym['_hard_key'] + 4 * i) for i in range(64)]
+    for i, key in enumerate(hkeys):
+        if not key: continue
+        code, flip, strip = key & 0x1fff, (key >> 13) & 3, (key >> 15) & 31
+        h = (code ^ (code >> 6) ^ (flip << 4) ^ (strip << 5)) & 63
+        while hkeys[h] != key:
+            assert hkeys[h] != 0, f'hard_key[{i}]={key:#x} orphaned after flush_bobs'
+            h = (h + 1) & 63
+    print('pool flushes: TILE_POOL & bob_pool flushed and repopulated with 0 orphaned hash entries')
+
+
+def check_continue_and_sun(romdir):
+    """Verify CONTINUE prompt recovery after losing last life, and sun-round (round 3) rendering."""
+    # 1. Continue flow in Stage 1
+    s = sim.Sim(romdir)
+    enter_stage1(s)
+    z80_write(s, 0xc0a0, 1)  # last life
+    s.joy = 2
+    cont_at = None
+    for k in range(700):
+        s.run(1)
+        if bytes(s.z80(0xd14c, 4)) == b'CONT':
+            cont_at = k; break
+    assert cont_at is not None, 'did not reach CONTINUE screen on last life'
+    s.joy = 0; s.fire = True; s.run(6); s.fire = False; s.run(60)
+    assert bytes(s.z80(0xd14c, 4)) != b'CONT', 'Fire did not accept CONTINUE'
+    assert (s.z80(0xc029)[0] & 1) and s.z80(0xc0a0)[0] >= 2, 'game did not resume with restored lives after CONTINUE'
+
+    # 2. Sun round (round 3, SUN set) + stage transition + ring scrolling
+    s2 = sim.Sim(romdir)
+    enter_stage1(s2)
+    fg3, bg3 = fuzz68k.streams(rygar_emu.load_roms(romdir)['banked'])[3]
+    for a, v in ((0xc104, 2), (0xc107, fg3 & 255), (0xc108, fg3 >> 8),
+                 (0xc137, bg3 & 255), (0xc138, bg3 >> 8), (0xc09e, s2.z80(0xc09e)[0] | 0x40), (0xc0ee, 4)):
+        z80_write(s2, a, v)
+    sun_at = None
+    for k in range(900):
+        s2.joy = 2
+        s2.run(1)
+        if '_sun_on' in s2.sym and s2.mem.r8(s2.sym['_sun_on']):
+            sun_at = k; break
+        if '_sun_on' not in s2.sym and s2.z80(0xc104)[0] == 3 and k > 750:
+            sun_at = k; break
+    assert sun_at is not None, 'sun round (round 3) did not activate sun rendering'
+    s2.run(60)  # scroll with sun active across columns/ring
+    px = int((s2.picture()[28:28 + 184] > 0).any(2).sum())
+    assert px > 15000, f'sun round playfield rendered mostly blank ({px} non-black pixels)'
+    print('continue & sun round: CONTINUE resumed at %df (lives=%d), round 3 sun active at %df (%d px)' % (
+        cont_at, s.z80(0xc0a0)[0], sun_at, px))
+
+
 def main():
     romdir = sys.argv[1]
     check_options(romdir)
     check_story_and_timing(romdir)
     check_sample_and_ram(romdir)
     check_palettes_roundtrip()
+    check_hud_negative_y(romdir)
+    check_pool_flushes(romdir)
+    check_continue_and_sun(romdir)
 
 
 if __name__ == '__main__': main()
