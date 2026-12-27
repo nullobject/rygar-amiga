@@ -110,7 +110,8 @@ static void advance(struct track *t) {
       if ((b & 15) == 12) { f->on = 0; f->cut = 1; t->sounding = 0; break; }
       b = (u8)((b >> 4) * 12 + (b & 15) + t->transpose);
       if (t->flags & LEGATO) {
-        if (t->sounding) f->note = b; else f->on = 0;
+        f->note = b;
+        if (!t->sounding) f->on = 0;
         break;
       }
       key_on(f, b);
@@ -222,6 +223,8 @@ static struct voice {
   u16 piece, pieces; /* of a sample: the next one, and how many are left */
   u8 sample;        /* playing one: 1, or 2 when only silence is to come */
 } voices[4];
+
+static u16 noise_rng;
 
 #define AUD(v, r) REG(0xa0 + ((v) << 4) + (r))
 #define AUDP(v) REGP(0xa0 + ((v) << 4))
@@ -366,6 +369,7 @@ void audio_init(void) {
   changed = 1;
   story_bgm = 0;
   run_wait = run_gone = vb_part = vb_passed = 0;
+  noise_rng = 0xace1;
   for (i = 0; i < 18; i++) { tracks[i].n = i; tracks[i].fm = &fm[i < 9 ? i : i - 9]; }
   for (i = 0; i < 9; i++) { fm[i].voice = -1; fm[i].cut = 1; fm[i].sound = instruments; }
   for (i = 0; i < 4; i++) quiet(i);
@@ -414,4 +418,13 @@ void audio_vblank(void) {
     }
     vb_passed = 0;
   }
+  for (v = 0; v < 4; v++)
+    if (voices[v].channel >= 0) {
+      const struct instrument *i = fm[voices[v].channel].sound;
+      if (i->noise) {
+        if (noise_rng & 1) noise_rng = (noise_rng >> 1) ^ 0xb400;
+        else noise_rng >>= 1;
+        AUDP(v) = wave_at[i->first] + (noise_rng & (((u16)i->noise << 8) - 2));
+      }
+    }
 }
