@@ -98,7 +98,7 @@ def main():
     if good != total: raise SystemExit(1)
     # Also exercise Paula frame rendering across overlapping BGM, SFX, mode flags, stop, and ADPCM samples.
     m.reset(); m.bad = 0
-    for cmds, sec in (([0x30, 0x02, 0x05, 0x08], 3.0), ([0x32, 0x33], 4.0), ([0xf8, 0x02, 0x10, 0x00], 2.0)):
+    for cmds, sec in (([0x30, 0x02, 0x05, 0x08], 3.0), ([0x32, 0x33], 4.0), ([0x37, 0x26, 0x27], 2.0), ([0xf8, 0x02, 0x10, 0x00], 2.0)):
         for c in cmds:
             m.command(c); m.run(0.2)
         m.run(sec)
