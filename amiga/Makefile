@@ -107,6 +107,10 @@ adf: $(ADF)
 run-adf: adf
 	$(FSUAE) --floppy_drive_0=$(ADF) $(FSUAE_ARGS)
 
+# Regenerate Arcade-vs-Amiga visual comparison atlases (enemies, temples, all 27 rounds) in ../out/.
+atlas: tools/atlas.py build/palettes.bin $(SAMPLES)
+	$(PY) tools/atlas.py ../roms build/palettes.bin ../out
+
 # The translated program (attract mode), the sound program, controls, and engine transitions/audio.
 check: check-game check-sound check-input check-engine
 
@@ -148,6 +152,7 @@ help:
 	@echo "  all          Build the boot floppy, build/rygar.adf, and the program build/hd/rygar (default; the first time takes minutes)"
 	@echo "  run          Build and start it in fs-uae from a hard drive"
 	@echo "  run-adf      Build and boot the floppy in fs-uae"
+	@echo "  atlas        Regenerate Arcade-vs-Amiga comparison atlases (enemies, temples, stages) in ../out/"
 	@echo "  check        Compare the translated program and the sound with the arcade's, and check the controls"
 	@echo "  check-game   Only the program (needs machine68k)"
 	@echo "  check-sound  Only the sound"
@@ -159,4 +164,4 @@ help:
 	@echo "  clean        Remove what was built, but not the samples in ../out (the next build takes 2 minutes)"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run adf run-adf check check-game check-sound check-input check-engine check-fuzz check-builds check-all clean help FORCE
+.PHONY: all run adf run-adf atlas check check-game check-sound check-input check-engine check-fuzz check-builds check-all clean help FORCE

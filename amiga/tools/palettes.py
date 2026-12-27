@@ -57,6 +57,80 @@ TOP, BOT = 24, 208                  # the lines between the HUD's
 BOB_WT = .80                        # weight of enemies against foreground tiles
 SEAM_WT = 14.0                      # penalty for a foreground colour changing across a row boundary
 FLAT_WT = 1.6                       # penalty for adjacent foreground shades collapsing to one pen
+TEMPLE_FLEX_WT = .03                # keep per-row flex pen from striping temple walls
+
+
+def dither_fg_row(src, pal, y, xs):
+    """2x2 ordered FG dither matching main.c's nearest_fg() (cool dl<=38, warm dl<=26 & ch<=36)."""
+    src_f, pal_f = src.astype(float), pal.astype(float)
+    d = dist(src_f, pal_f)
+    i0 = d.argmin(1)
+    d0 = d[np.arange(len(src_f)), i0]
+    d2 = d.copy()
+    d2[np.arange(len(src_f)), i0] = 1e9
+    i1 = d2.argmin(1)
+    p0, p1 = pal_f[i0], pal_f[i1]
+    s_m, p0_m, p1_m = src_f @ M, p0 @ M, p1 @ M
+    mid_m = np.floor((p0_m + p1_m) / 2.0)
+    d_mid = ((s_m - mid_m) ** 2).sum(1)
+    dl = np.abs(p0_m[:, 0] - p1_m[:, 0])
+    ch = np.abs(p0_m[:, 1] - p1_m[:, 1]) + np.abs(p0_m[:, 2] - p1_m[:, 2])
+    cool = (src[:, 1] > src[:, 0] + 1) | (src[:, 2] > src[:, 0] + 1)
+    nz = src.sum(1) > 0
+    ok = np.where(cool, dl <= 38, (dl <= 26) & (ch <= 36))
+    use = nz & ok & (d_mid * 2 < d0)
+    pick = np.where(use & (((xs ^ y) & 1) == 1), i1, i0)
+    return pal[pick]
+
+
+def dither_bob_pal(spal, usual):
+    """2x2 ordered bob pen pairs (pa, pb) matching main.c's nearest_bob()."""
+    n = 6 if np.array_equal(usual[6], usual[0]) else 7
+    u_f = usual[:n].astype(float)
+    u_m = u_f @ M
+    s_f = spal[1:].astype(float)
+    s_m = s_f @ M
+    d = dist(s_f, u_f)
+    i0 = d.argmin(1)
+    d0 = d[np.arange(15), i0]
+    pa = np.zeros(16, int)
+    pb = np.zeros(16, int)
+    pa[1:] = i0
+    pb[1:] = i0
+    for i in range(15):
+        if spal[i + 1].sum() == 0: continue
+        ba, bb, bsc = i0[i], i0[i], d0[i]
+        for a in range(n):
+            for b in range(a + 1, n):
+                dl = abs(u_m[a, 0] - u_m[b, 0])
+                if dl > 44: continue
+                if abs(u_m[a, 1] - u_m[b, 1]) + abs(u_m[a, 2] - u_m[b, 2]) > 42: continue
+                mid_m = np.floor((u_m[a] + u_m[b]) / 2.0)
+                dm = float(((s_m[i] - mid_m) ** 2).sum())
+                if dm * (3 if dl > 32 else 2) >= d0[i]: continue
+                sc = dm + (int(dl * dl) >> 4)
+                if sc < bsc: bsc, ba, bb = sc, a, b
+        pa[i + 1], pb[i + 1] = ba, bb
+    return pa, pb
+
+
+def dither_bob_dist(cols, fixed, max_dl=44.0, max_ch=42.0):
+    """Effective M-space squared distance under main.c's 2x2 bob dithering rules."""
+    fm, cm = fixed @ M, cols @ M
+    d0 = ((cm[:, None, :] - fm[None, :, :]) ** 2).sum(2).min(1)
+    best = d0.copy()
+    nz = cols.sum(1) > 0
+    K = len(fixed)
+    for a in range(K):
+        for b in range(a + 1, K):
+            dl = abs(fm[a, 0] - fm[b, 0])
+            if dl > max_dl: continue
+            if max_ch is not None and abs(fm[a, 1] - fm[b, 1]) + abs(fm[a, 2] - fm[b, 2]) > max_ch: continue
+            dm = ((cm - np.floor((fm[a] + fm[b]) / 2.0)) ** 2).sum(1)
+            mult = 3.0 if (max_ch is not None and dl > 32.0) else 2.0
+            eff = dm + 0.0625 * (dl ** 2)
+            best = np.where(nz & (dm * mult < d0) & (eff < best), eff, best)
+    return best
 
 
 def count(px):
@@ -188,7 +262,21 @@ def collect(e, r, S, ends, hud):
     return fg_row, bob_pal, txt_all, seam_adj, flat_pairs, bg_rows, sky
 
 
-def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, seed=1):
+def temple_colours(e):
+    """canonical foreground colours of the full-screen stage transition temple"""
+    p = os.path.join(rygar_emu.ROOT, 'out', 'samples', 't00.pkl')
+    if not os.path.exists(p): return None
+    with open(p, 'rb') as f: _, after = pickle.load(f)
+    if not after: return None
+    e.restore(after[0])
+    pal, full, _, f, _, _ = layers(e, False)
+    f[:TOP] = f[BOT:] = False
+    if not f.any(): return None
+    cols, cnts = count(pal[full[f]])
+    return cols.astype(float), cnts / cnts.sum()
+
+
+def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, temple=None, seed=1):
     """Jointly fit n_fixed steady pens (enemies, text, vertical structures) and n_flex = 7 - n_fixed
     scenery-only per-row copper pens via alternating optimization with exact Viterbi DP for flex."""
     n_flex = 7 - n_fixed
@@ -300,6 +388,17 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
         per = [(dist(pc, fixed).min(1) * pw).sum() for pc, pw in active_pals]
         return .22 * (sum(per) / len(per)) + .18 * max(per)
 
+    def temple_flex_penalty(fixed, flex):
+        if not n_flex or temple is None: return 0.0
+        t_cols, t_w = temple
+        base = fixed[dist(t_cols, fixed).argmin(1)]
+        pen = 0.0
+        for k in range(16):
+            pk = np.vstack([fixed, flex[k]])
+            got = pk[dist(t_cols, pk).argmin(1)]
+            pen += (apart(base, got) * t_w).sum()
+        return TEMPLE_FLEX_WT * pen
+
     def eval_trial(fixed, flex):
         err = (dist(steady_col, fixed).min(1) * steady_wt).sum() if len(steady_col) else 0.0
         fg_e = fl_e = sm_e = 0.0
@@ -313,7 +412,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
             for ka, kb, c, w in seam_items:
                 pa, pb = np.vstack([fixed, flex[ka]]), np.vstack([fixed, flex[kb]])
                 sm_e += (apart(pa[dist(c, pa).argmin(1)], pb[dist(c, pb).argmin(1)]) * w).sum()
-        return err + fg_e + sm_e + .25 * fl_e + pal_protection(fixed)
+        return err + fg_e + sm_e + .25 * fl_e + pal_protection(fixed) + temple_flex_penalty(fixed, flex)
 
     def optimize_flex_dp(fixed):
         if n_flex == 0: return np.zeros((16, 0, 3))
@@ -354,6 +453,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
                 if key not in seen: seen.add(key); uniq.append(x)
             row_cands.append(np.array(uniq, float))
 
+        t_base = fixed[dist(temple[0], fixed).argmin(1)] if temple is not None else None
         unary = []
         for k in range(16):
             c, w = row_items[k]
@@ -362,7 +462,11 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
             if len(c):
                 for ci in range(nc):
                     pk = np.vstack([fixed, row_cands[k][ci]])
-                    u[ci] = (dist(c, pk).min(1) * w).sum() + .25 * flat_cost_row(k, pk)
+                    t_pen = 0.0
+                    if t_base is not None:
+                        t_got = pk[dist(temple[0], pk).argmin(1)]
+                        t_pen = TEMPLE_FLEX_WT * (apart(t_base, t_got) * temple[1]).sum()
+                    u[ci] = (dist(c, pk).min(1) * w).sum() + .25 * flat_cost_row(k, pk) + t_pen
             unary.append(u)
 
         def seam_pair(ka, kb):
@@ -463,6 +567,63 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
         if best is None or score < best[0]: best = score, fixed.copy(), flex.copy()
 
     _, fixed, flex = best
+    # Keep the darkest steady pen neutral dark (<= #210, zero blue/purple tint) so
+    # temple interiors stay consistent across stage transitions instead of flashing purple.
+    dj = int((fixed @ [2, 4, 1]).argmin())
+    if fixed[dj, 2] > 0 or fixed[dj, 0] > 2 or fixed[dj, 1] > 1 or (fixed[dj, 0] == 2 and fixed[dj, 1] == 0):
+        r_d = min(fixed[dj, 0], 2)
+        g_d = 1 if r_d == 2 else min(fixed[dj, 1], 1)
+        fixed[dj] = np.array([r_d, g_d, 0], float)
+
+    # Dither-aware polish: nudge non-dark steady pens toward gamut corners (e.g. teal/gold/white)
+    # that 2x2 bob dithering & cool FG dithering blend cleanly, while keeping temples consistent.
+    def eval_dither_aware(fx, fl):
+        err = (dither_bob_dist(bob_col, fx) * bob_wt).sum() if len(bob_col) else 0.0
+        if len(txt_col): err += (dist(txt_col, fx).min(1) * txt_wt).sum()
+        if active_pals:
+            per = [(dither_bob_dist(pc, fx) * pw).sum() for pc, pw in active_pals]
+            err += .24 * (sum(per) / len(per)) + .20 * max(per)
+        fg_e = fl_e = sm_e = 0.0
+        for k in range(16):
+            c, w = row_items[k]
+            if len(c):
+                pk = np.vstack([fx, fl[k]]) if n_flex else fx
+                d_fg = dist(c, pk).min(1)
+                cool = (c[:, 1] > c[:, 0] + 1) | (c[:, 2] > c[:, 0] + 1)
+                d_fg = d_fg.copy()
+                if cool.any():
+                    d_fg[cool] = np.minimum(d_fg[cool], dither_bob_dist(c[cool], pk, max_dl=38.0, max_ch=None))
+                fg_e += (d_fg * w).sum()
+                fl_e += flat_cost_row(k, pk)
+        if n_flex:
+            for ka, kb, c, w in seam_items:
+                pa, pb = np.vstack([fx, fl[ka]]), np.vstack([fx, fl[kb]])
+                sm_e += (apart(pa[dist(c, pa).argmin(1)], pb[dist(c, pb).argmin(1)]) * w).sum()
+        t_e = 0.0
+        if temple is not None:
+            t_cols, t_w = temple
+            t_e = 0.08 * (dist(t_cols, fx).min(1) * t_w).sum() + temple_flex_penalty(fx, fl)
+        return err + fg_e + sm_e + .25 * fl_e + t_e
+
+    cur_da = eval_dither_aware(fixed, flex)
+    for _ in range(3):
+        moved = False
+        for j in range(n_fixed):
+            if j == dj: continue
+            for step in (2, 1):
+                for ch in (0, 1, 2):
+                    for delta in (-step, step):
+                        nv = fixed[j, ch] + delta
+                        if nv < 0 or nv > 15: continue
+                        old = fixed[j, ch]
+                        fixed[j, ch] = nv
+                        sc = eval_dither_aware(fixed, flex)
+                        if sc < cur_da - 1e-6:
+                            cur_da = sc; moved = True
+                        else:
+                            fixed[j, ch] = old
+        if not moved: break
+    if n_flex: flex = optimize_flex_dp(fixed)
     front = np.zeros((16, 7, 3), int)
     for k in range(16):
         front[k] = np.vstack([fixed, flex[k]]).astype(int) if n_flex else fixed.astype(int)
@@ -471,11 +632,11 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, see
     return usual, front
 
 
-def colours(e, r, S, ends, hud, gpal):
+def colours(e, r, S, ends, hud, gpal, temple=None):
     """a palette set for round r; the HUD's colours go to hud"""
     fg_row, bob_pal, txt_all, seam_adj, flat_pairs, rows, sky = collect(e, r, S, ends, hud)
     n_fixed = 7 if r in WALLS or not fg_row.any() else 6
-    usual, front = fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed)
+    usual, front = fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, temple if r < 27 else None)
     if r in WALLS: rows = [sum(rows, [])] * 16
     if r in SUN:                        # pen 7 is the empty background's alone
         rows = [[np.concatenate(x)] if x else x for x in rows]
@@ -490,12 +651,13 @@ def colours(e, r, S, ends, hud, gpal):
 def main():
     e = rygar_emu.Rygar(sys.argv[1])
     gpal = global_bobs(e)
+    temple = temple_colours(e)
     out, hud, prev = [], [], []
     top, bot = TOP, BOT
     yy = np.arange(224)
     for r in range(30):
         S, ends = samples(r)
-        usual, front, back = colours(e, r, S, ends, hud, gpal)
+        usual, front, back = colours(e, r, S, ends, hud, gpal, temple)
         n_rows = len({tuple(front[k].ravel()) for k in range(16)})
         print('set %2d: %d unique fg rows, fixed %s' % (
             r, n_rows, ' '.join('#%x%x%x' % tuple(c) for c in usual[:6 if r not in WALLS and r not in (27, 29) else 7])), flush=True)
@@ -512,9 +674,22 @@ def main():
                 o[y] = near(pal[bg[y]], back[row[y]])
                 c = front[(y + 16 + int(e.scroll[2])) >> 4 & 15]
                 m = f[y]
-                if m.any(): o[y][m] = near(a[y][m], c)
-                m = (b | t)[y]
+                if m.any():
+                    xs = np.nonzero(m)[0]
+                    o[y][m] = dither_fg_row(a[y][m], c, y + int(e.scroll[2]), xs + int(e.scroll[0]))
+                m = t[y]
                 if m.any(): o[y][m] = c[dist(a[y][m], usual).argmin(1)]
+                m = b[y]
+                if m.any():
+                    xs = np.nonzero(m)[0]
+                    fi = full[y, xs]
+                    pens = np.empty(len(xs), int)
+                    for sp in np.unique(fi >> 4):
+                        pa, pb = dither_bob_pal(pal[sp * 16:sp * 16 + 16], usual)
+                        sm = (fi >> 4) == sp
+                        ci = fi[sm] & 15
+                        pens[sm] = np.where(((xs[sm] ^ y) & 1) == 1, pb[ci], pa[ci])
+                    o[y][m] = c[pens]
             pl = (full != e.indices(14)) & (full < 16)
             o[pl] = a[pl]
             prev.append(np.hstack([a, o]))
