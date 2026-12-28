@@ -73,7 +73,7 @@ Common `make` overrides:
 - `OPT_main="..."` — extra flags for `main.o` only.
 - `KICK13=/path/to/kickstart-1.3.rom`, `FSUAE_ARGS="..."`.
 
-Toolchain requirements: `m68k-amigaos-gcc` (default looks in `~/.local/opt/amiga-gcc-16.2/bin` then `PATH`), `vasmm68k_mot`, `vlink`, `python3` (`numpy`, `machine68k`, `Pillow` for PNG previews), `gcc` (host), `fs-uae`, and `socat` (for `bench.py`). Note that `amiga/Makefile` invokes Python with `python3 -I`.
+Toolchain requirements: AmigaPorts `m68k-amigaos-gcc` 16.2 SDK (default looks in `~/.local/opt/m68k-amigaos-gcc/bin`, `~/.local/opt/amiga-gcc-16.2/bin`, `/opt/amiga/bin`, then `PATH`; bundles `m68k-amigaos-gcc`, `vasmm68k_mot`, and `vlink`), `python3` (`numpy`, `machine68k`, `Pillow` for PNG previews), `gcc` (host), `fs-uae`, and `socat` (for `bench.py`). Note that `amiga/Makefile` invokes Python with `python3 -I`.
 
 ## Verification, Simulation & Benchmarking
 

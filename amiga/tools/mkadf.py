@@ -32,7 +32,8 @@ put(0x60000, R['bg'])
 put(0x80000, R['spr'])
 body = bytes(mem[0x1000:])
 d = os.path.dirname(os.path.abspath(sys.argv[4]))
-subprocess.check_call(['vasmm68k_mot', '-quiet', '-m68000', '-Fbin', '-DPROGSIZE=%d' % len(body), '-o', d + '/boot.bin', sys.argv[3]])
+VASM = os.environ.get('VASM', 'vasmm68k_mot')
+subprocess.check_call([VASM, '-quiet', '-m68000', '-Fbin', '-DPROGSIZE=%d' % len(body), '-o', d + '/boot.bin', sys.argv[3]])
 with open(d + '/boot.bin', 'rb') as f: b = bytearray(f.read().ljust(1024, b'\0'))
 s = 0
 for i in range(0, 1024, 4):
@@ -43,4 +44,4 @@ disk = bytes(b) + body
 print('%d KB of 880 used' % (len(disk) // 1024))
 with open(sys.argv[4], 'wb') as f: f.write(disk.ljust(901120, b'\0'))
 with open(d + '/rygar.img', 'wb') as f: f.write(body)
-subprocess.check_call(['vasmm68k_mot', '-quiet', '-m68000', '-Fhunkexe', '-kick1hunks', '-nosym', '-DHD', '-DPROGSIZE=%d' % len(body), '-I' + d, '-o', sys.argv[5], sys.argv[3]])
+subprocess.check_call([VASM, '-quiet', '-m68000', '-Fhunkexe', '-kick1hunks', '-nosym', '-DHD', '-DPROGSIZE=%d' % len(body), '-I' + d, '-o', sys.argv[5], sys.argv[3]])
