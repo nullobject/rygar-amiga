@@ -1,0 +1,162 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        type: string
+      draft:
+        description: 'Create as a draft release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  TOOLCHAIN_VERSION: v16.2-rc29
+
+jobs:
+  build-release:
+    name: Build ADF & Hard-Drive Release Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            DRAFT="${{ inputs.draft }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            DRAFT="false"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy pillow machine68k
+          python3 -I -c "import numpy, PIL, machine68k; print('numpy', numpy.__version__, 'Pillow', PIL.__version__)"
+
+      - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
+        id: cache-gcc
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/opt/m68k-amigaos-gcc
+          key: m68k-amigaos-gcc-${{ env.TOOLCHAIN_VERSION }}-x86_64-linux
+
+      - name: Install AmigaPorts m68k-amigaos-gcc toolchain
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          VER_STRIPPED="${TOOLCHAIN_VERSION#v}"
+          URL="https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/${TOOLCHAIN_VERSION}/m68k-amigaos-gcc-${VER_STRIPPED}-x86_64-linux.tar.xz"
+          mkdir -p "$HOME/.local/opt/m68k-amigaos-gcc"
+          curl -fsSL "$URL" | tar -xJ -C "$HOME/.local/opt/m68k-amigaos-gcc" --strip-components=1
+
+      - name: Verify toolchain
+        run: |
+          TOOLBIN="$HOME/.local/opt/m68k-amigaos-gcc/bin"
+          echo "$TOOLBIN" >> "$GITHUB_PATH"
+          "$TOOLBIN/m68k-amigaos-gcc" --version
+          "$TOOLBIN/vasmm68k_mot" -h 2>&1 | sed -n '1,3p' || true
+          "$TOOLBIN/vlink" -h 2>&1 | sed -n '1,2p' || true
+
+      - name: Fetch and unpack arcade ROMs
+        env:
+          RYGAR_ROMS_URL: ${{ secrets.RYGAR_ROMS_URL }}
+        run: |
+          if [ -z "$RYGAR_ROMS_URL" ]; then
+            echo "::error::Secret RYGAR_ROMS_URL is not set."
+            exit 1
+          fi
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          curl -fsSL -o "$TMP_DIR/roms.zip" "$RYGAR_ROMS_URL"
+          mkdir -p "$TMP_DIR/extract" roms
+          unzip -q "$TMP_DIR/roms.zip" -d "$TMP_DIR/extract"
+
+          REQUIRED="5.5p cpu_1f.bin cpu_4h.bin cpu_5j.bin cpu_5m.bin cpu_8k.bin vid_6b.bin vid_6c.bin vid_6e.bin vid_6f.bin vid_6g.bin vid_6h.bin vid_6j.bin vid_6k.bin vid_6l.bin vid_6n.bin vid_6o.bin vid_6p.bin"
+          for f in $REQUIRED; do
+            FOUND="$(find "$TMP_DIR/extract" -type f -name "$f" | head -n 1)"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Missing required ROM file: $f"
+              exit 1
+            fi
+            cp "$FOUND" "roms/$f"
+          done
+          echo "Verified all 18 ROM files in roms/"
+
+      - name: Build ADF and hard-drive executable
+        run: |
+          cd amiga
+          make -j"$(nproc)" all
+
+      - name: Run verification suite
+        run: |
+          cd amiga
+          make check
+
+      - name: Verify ADF bootblock and Amiga executable hunks
+        run: |
+          python3 - <<'PY'
+          import struct
+
+          adf = open("amiga/build/rygar.adf", "rb").read()
+          assert len(adf) == 901120, f"rygar.adf: expected 901120 bytes, got {len(adf)}"
+          assert adf[:4] == b"DOS\x00", f"rygar.adf: bad DOS header {adf[:4]!r}"
+          s = 0
+          for i in range(0, 1024, 4):
+              s += int.from_bytes(adf[i:i + 4], "big")
+              s = (s & 0xFFFFFFFF) + (s >> 32)
+          assert s == 0xFFFFFFFF, f"rygar.adf: bad bootblock checksum {s:#010x}"
+          print(f"amiga/build/rygar.adf: {len(adf)} bytes, DOS0 bootblock checksum valid")
+
+          path = "amiga/build/hd/rygar"
+          data = open(path, "rb").read()
+          hdr, nstr, nhunks, first, last = struct.unpack(">5I", data[:20])
+          assert hdr == 0x3F3, f"{path}: bad HUNK_HEADER {hdr:#x}"
+          sizes = struct.unpack(f">{nhunks}I", data[20:20 + 4 * nhunks])
+          chips = [(i, (sz & 0x3FFFFFFF) * 4) for i, sz in enumerate(sizes) if sz & 0x40000000]
+          print(f"{path}: {len(data)} bytes, {nhunks} hunks, CHIP hunks={chips}")
+          assert nhunks == 2 and len(chips) == 1 and chips[0][0] == 1, (
+              f"{path}: expected 2 hunks with hunk 1 MEMF_CHIP, got {nhunks} hunks, chips={chips}"
+          )
+          PY
+
+      - name: Bundle release ZIP
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p dist
+          ZIP="dist/rygar-amiga-${TAG}.zip"
+          zip -j "$ZIP" \
+            amiga/build/rygar.adf \
+            amiga/build/hd/rygar
+          unzip -l "$ZIP"
+          sha256sum "$ZIP"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          draft: ${{ steps.meta.outputs.draft == 'true' }}
+          generate_release_notes: true
+          files: dist/rygar-amiga-${{ steps.meta.outputs.tag }}.zip

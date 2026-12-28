@@ -32,8 +32,8 @@ def assemble(srcs, run):
     open(os.path.join(ROOT, 'build', 'verify.s'), 'w').write(''.join('\tinclude\t"%s"\n' % f for f in srcs))
     open(os.path.join(ROOT, 'build', 'verify.ld'), 'w').write(
         'SECTIONS { . = 0x%x; .text : { *(code) } . = 0x80000; .bss (NOLOAD) : { *(vars) } }' % CODE)
-    run('vasmm68k_mot', '-quiet', '-m68000', '-nowarn=2047', '-Fhunk', '-o', 'verify.o', 'verify.s')
-    run('vlink', '-brawbin1', '-T', 'verify.ld', '-symfile', 'verify.sym', '-o', 'verify.bin', 'verify.o')
+    run(os.environ.get('VASM', 'vasmm68k_mot'), '-quiet', '-m68000', '-nowarn=2047', '-Fhunk', '-o', 'verify.o', 'verify.s')
+    run(os.environ.get('VLINK', 'vlink'), '-brawbin1', '-T', 'verify.ld', '-symfile', 'verify.sym', '-o', 'verify.bin', 'verify.o')
 
 
 class Port:

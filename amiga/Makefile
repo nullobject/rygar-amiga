@@ -13,8 +13,17 @@ KICK13 ?= $(HOME)/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom
 # The target machine: an A500 with 1MB of chip RAM, Kickstart 1.3.
 FSUAE_ARGS ?= --chip_memory=1024 --slow_memory=0
 
-# The one in the home folder, or else the one in the PATH
-GCC ?= $(firstword $(wildcard $(HOME)/.local/opt/amiga-gcc-16.2/bin/m68k-amigaos-gcc) m68k-amigaos-gcc)
+# Full AmigaPorts m68k-amigaos-gcc SDK (includes GCC 16.2, vasmm68k_mot, vlink).
+# Pass GCC= (empty) to build with vbcc instead.
+GCC ?= $(firstword \
+         $(wildcard $(HOME)/.local/opt/m68k-amigaos-gcc/bin/m68k-amigaos-gcc) \
+         $(wildcard $(HOME)/.local/opt/amiga-gcc-16.2/bin/m68k-amigaos-gcc) \
+         $(wildcard /opt/amiga/bin/m68k-amigaos-gcc) \
+         m68k-amigaos-gcc)
+GCC_BIN := $(if $(findstring /,$(GCC)),$(dir $(GCC)),)
+VASM ?= $(firstword $(wildcard $(GCC_BIN)vasmm68k_mot) vasmm68k_mot)
+VLINK ?= $(firstword $(wildcard $(GCC_BIN)vlink) vlink)
+export VASM VLINK
 
 ifeq ($(GCC),)
 CC68K = vc
@@ -47,7 +56,7 @@ $(ROMS):
 
 # Rebuild when GCC, DEFS or OPT_main changes (make only sees timestamps otherwise).
 build/defs.stamp: FORCE
-	@command -v $(CC68K) > /dev/null || { echo "No C compiler: $(CC68K) not found. Install GCC 16.2 (see README.md), or use make GCC=/path/to/m68k-amigaos-gcc, or make GCC= for vbcc" >&2; exit 1; }
+	@command -v $(CC68K) > /dev/null || { echo "No C compiler: $(CC68K) not found. Install AmigaPorts m68k-amigaos-gcc (see README.md), or use make GCC=/path/to/m68k-amigaos-gcc, or make GCC= for vbcc" >&2; exit 1; }
 	@mkdir -p build
 	@echo 'GCC=$(GCC) $(OPT_main) $(DEFS)' | cmp -s - $@ || echo 'GCC=$(GCC) $(OPT_main) $(DEFS)' > $@
 FORCE:
@@ -84,11 +93,11 @@ build/%.o: build/%.c $(wildcard src/*.h) build/defs.stamp
 # one source with the game in it: most calls are short ones then
 build/start.o: src/start.s src/rt.s $(GAME) build/defs.stamp
 	@mkdir -p build
-	vasmm68k_mot -quiet -m68000 -nowarn=2047 $(filter -DBENCH%,$(DEFS)) -Fhunk -Isrc -I../build -o $@ $<
+	$(VASM) -quiet -m68000 -nowarn=2047 $(filter -DBENCH%,$(DEFS)) -Fhunk -Isrc -I../build -o $@ $<
 
 # rygar.sym: the symbols, for mkadf.py and sim.py
 build/rygar.bin build/rygar.sym &: $(OBJ) src/link.ld
-	vlink -brawbin1 -T src/link.ld -symfile build/rygar.sym -M -o build/rygar.bin $(OBJ) > build/rygar.map
+	$(VLINK) -brawbin1 -T src/link.ld -symfile build/rygar.sym -M -o build/rygar.bin $(OBJ) > build/rygar.map
 
 $(ADF) $(HD) &: tools/mkadf.py ../tools/rygar_emu.py src/boot.s build/rygar.bin build/rygar.sym build/sound_chip.bin $(ROMS)
 	@mkdir -p build/hd/s
