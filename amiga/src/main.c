@@ -576,7 +576,7 @@ static SMALL u16 all_blank(const u8 *ram) {
   return 1;
 }
 
-static SMALL void fill_blank(layer *l) {
+static SMALL void fill_blank(layer *l, s16 c0) {
   HW;
   u8 *d = l->buf[l->nbuf - 1];
   if (!l->bg) {
@@ -590,17 +590,21 @@ static SMALL void fill_blank(layer *l) {
     }
     fg_drawn = 1;
   } else {
+    /* columns c0..c0+16 sit at offset c0*2, shifting which physical plane row holds planes 0..2;
+     * row 15 wraps past RING so draw_cell() handles its 17 columns */
     u16 r, k;
-    for (r = 0; r < 16; r++, d += 16 * LINE) {
+    d += c0 * 2;
+    for (r = 0; r < 15; r++, d += 16 * LINE) {
       u16 pen = sunny ? 7 : nearest(pal0[0x100], pens_bg + r * 8, 8);
       for (k = 0; k < 3; k++) {
         WAIT_BLIT();
         HP(0x40) = pen >> k & 1 ? 0x01ff0000UL : 0x01000000UL;
-        HR(0x66) = 2 * ROW;
+        HR(0x66) = LINE - 34;
         HP(0x54) = (u32)(d + MULU(k, ROW));
-        HR(0x58) = 16 << 6 | (ROW / 2);
+        HR(0x58) = 16 << 6 | 17;
       }
     }
+    for (k = 0; k < 17; k++) draw_cell(l, (15 << 5) | ((c0 + k) & 31), c0 + k);
     bg_drawn = 1;
   }
 }
@@ -684,7 +688,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   if (l->hi < l->lo) { l->lo = c0; l->hi = c0 - 1; }
   if (l->lo > c1 || l->hi < c0 - 1) { l->lo = c0; l->hi = c0 - 1; }
   if (redraw && all_blank(l->ram)) {
-    fill_blank(l);
+    fill_blank(l, c0);
     l->lo = c0; l->hi = c1;
     return;
   }
