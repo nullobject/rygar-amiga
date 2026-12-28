@@ -107,9 +107,9 @@ adf: $(ADF)
 run-adf: adf
 	$(FSUAE) --floppy_drive_0=$(ADF) $(FSUAE_ARGS)
 
-# Regenerate Arcade-vs-Amiga visual comparison atlases (enemies, temples, all 27 rounds) in ../out/.
+# Regenerate Arcade-vs-Amiga visual sprite, tile/copper, temple, and stage atlases in ../out/atlas/ (pass ROUND=1..27 for specific rounds).
 atlas: tools/atlas.py build/palettes.bin $(SAMPLES)
-	$(PY) tools/atlas.py ../roms build/palettes.bin ../out
+	$(PY) tools/atlas.py ../roms build/palettes.bin ../out/atlas $(ROUND)
 
 # The translated program (attract mode), the sound program, controls, and engine transitions/audio.
 check: check-game check-sound check-input check-engine
@@ -152,7 +152,7 @@ help:
 	@echo "  all          Build the boot floppy, build/rygar.adf, and the program build/hd/rygar (default; the first time takes minutes)"
 	@echo "  run          Build and start it in fs-uae from a hard drive"
 	@echo "  run-adf      Build and boot the floppy in fs-uae"
-	@echo "  atlas        Regenerate Arcade-vs-Amiga comparison atlases (enemies, temples, stages) in ../out/"
+	@echo "  atlas        Generate Arcade-vs-Amiga sprite, tile/copper, temple, and stage atlases in ../out/atlas/ (ROUND=n optional)"
 	@echo "  check        Compare the translated program and the sound with the arcade's, and check the controls"
 	@echo "  check-game   Only the program (needs machine68k)"
 	@echo "  check-sound  Only the sound"
