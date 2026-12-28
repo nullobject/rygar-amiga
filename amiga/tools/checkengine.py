@@ -387,6 +387,32 @@ def check_continue_and_sun(romdir):
         cont_at, s.z80(0xc0a0)[0], sun_at, px))
 
 
+def check_bg_fill_blank(romdir):
+    """Verify fill_blank(&bg) aligns bitplanes to c0*2 when Stage 1 starts after the attract demo."""
+    s = sim.Sim(romdir)
+    # Wait for the attract-mode sunset demo (set 28) to run, then start a game and skip the story.
+    while s.mem.r16(s.sym['_set']) != 28 and s.pictures < 2000:
+        s.run(2)
+    assert s.mem.r16(s.sym['_set']) == 28, 'never entered attract-mode demo (set 28)'
+    s.run(120)
+    s.fire = True; s.run(8); s.fire = False
+    for f in range(900):
+        if f == 120: s.fire = True
+        if f == 128: s.fire = False
+        s.run(1)
+        if s.mem.r16(s.sym['_set']) == 0 and f > 130:
+            s.run(320)
+            break
+    assert s.mem.r16(s.sym['_set']) == 0, 'did not reach Stage 1 after attract-mode demo'
+    img = s.picture()
+    sky = (102, 102, 255)  # Stage 1 BG pen 1 (#66f)
+    # Check left (c < 40, previously pen 4 #220), middle, and right (c >= 40, previously pen 2 #220/#ed9)
+    for x, y in ((40, 36), (120, 36), (220, 36), (80, 92), (168, 92), (232, 92)):
+        got = tuple(int(v) for v in img[y, x])
+        assert got == sky, f'Stage 1 sky corrupted at ({x},{y}): got {got}, expected {sky}'
+    print('bg fill_blank: Stage 1 sky after attract demo clean (#66f across c<40 and c>=40)')
+
+
 def main():
     romdir = sys.argv[1]
     check_options(romdir)
@@ -396,6 +422,7 @@ def main():
     check_hud_negative_y(romdir)
     check_pool_flushes(romdir)
     check_continue_and_sun(romdir)
+    check_bg_fill_blank(romdir)
 
 
 if __name__ == '__main__': main()
