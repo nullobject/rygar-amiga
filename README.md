@@ -156,8 +156,8 @@ rapid taps and releases are never dropped.
   plus 1 scenery-only per-row copper pen). Scenery is not dithered: a shade
   about halfway between two pens takes the one that keeps it apart from its
   neighbouring shades, so foliage, soil, and rock stay textured. Enemies mix
-  two pens 2×2 for a shade in between, but only pens that are close, so the
-  pattern stays soft. Rygar and his shield are drawn with Amiga hardware
+  two pens 2×2 for a shade in between, but only pens that are close or of
+  nearly one hue, so the pattern stays soft. Rygar and his shield are drawn with Amiga hardware
   sprites, and sun rounds composite the rising sun behind the background.
 - **4-channel Paula audio:** `audio.c` executes the arcade's own 9 music and 9
   effect tracks at 122 ticks/s, assigning the 4 loudest active channels to Paula

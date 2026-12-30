@@ -106,6 +106,7 @@ def flat_row(px, pal, pens, bob):
 
 
 MIX_L, MIX_HUE = 30, 36             # how far apart two pens of a mix may be: lightness, and the hues together
+MIX_L_SAME, MIX_HUE_SAME = 46, 14   # and two of nearly one hue, a dark and a light grey: those blend better
 
 
 def bob_pens(spal, usual):
@@ -123,7 +124,8 @@ def bob_pens(spal, usual):
         best = d0
         for i in range(n):
             for j in range(i + 1, n):
-                if abs(p[i, 0] - p[j, 0]) > MIX_L or np.abs(p[i, 1:] - p[j, 1:]).sum() > MIX_HUE: continue
+                dl, hue = abs(p[i, 0] - p[j, 0]), np.abs(p[i, 1:] - p[j, 1:]).sum()
+                if (dl > MIX_L or hue > MIX_HUE) and (dl > MIX_L_SAME or hue > MIX_HUE_SAME): continue
                 dm = ((c[h] - ((p[i] + p[j]) >> 1)) ** 2).sum()
                 if dm * 2 < d0 and dm < best: best, pa[h], pb[h] = dm, i, j
     return pa, pb

@@ -899,10 +899,13 @@ SMALL void flush_bobs(void) {
 static void bob_room(u32 n) { if (bob_pool + n > (u8 *)BOB_POOL_END) flush_bobs(); }
 
 /* a bob's colour as a 2x2 mix of two pens (one | other << 4, from 0), or 0xff. Only pens that are close:
- * the pattern has to stay soft. And only where their mean is clearly nearer than any pen is.
- * tools/palettes.py's soft_mix() is the same */
+ * the pattern has to stay soft. Two of nearly one hue may be further apart in lightness, a grey and
+ * black: those blend better, and an enemy of one hue has no other shading. And only where their mean
+ * is clearly nearer than any pen is. tools/palettes.py's bob_pens() is the same */
 #define MIX_L 30
 #define MIX_HUE 36
+#define MIX_L_SAME 46
+#define MIX_HUE_SAME 14
 static SMALL u8 soft_mix(u16 c) {
   const s16 *pa, *pb;
   s16 l, m, y;
@@ -916,10 +919,11 @@ static SMALL u8 soft_mix(u16 c) {
       s16 dl = pa[0] - pb[0], cm = pa[1] - pb[1], cy = pa[2] - pb[2], d;
       u16 dm;
       if (dl < 0) dl = -dl;
-      if (dl > MIX_L) continue;
+      if (dl > MIX_L_SAME) continue;
       if (cm < 0) cm = -cm;
       if (cy < 0) cy = -cy;
-      if (cm + cy > MIX_HUE) continue;
+      cm += cy;
+      if ((dl > MIX_L || cm > MIX_HUE) && cm > MIX_HUE_SAME) continue;
       d = l - ((pa[0] + pb[0]) >> 1); dm = (u16)(d * d);
       d = m - ((pa[1] + pb[1]) >> 1); dm += (u16)(d * d);
       d = y - ((pa[2] + pb[2]) >> 1); dm += (u16)(d * d);
