@@ -56,13 +56,13 @@ TOP, BOT = 24, 208                  # the lines between the HUD's
 # rounds whose sky is graded: how, and over how many lines from the top
 SKY = {0: ('day', 96), 1: ('day', 112), 2: ('day', 64), 5: ('day', 112), 6: ('day', 112), 9: ('night', 128), 12: ('day', 96),
        13: ('day', 160), 14: ('day', 96), 17: ('day', 80), 18: ('night', 112), 24: ('night', 64), 25: ('night', 64)}
-SKY_LINES = 0xf750                  # the lines of a row of sky that are its second colour's: main.c's
+SKY_MIX = np.array([[0, 4], [6, 2], [1, 5], [7, 3]])    # the sky's pattern: 2 pixels wide, so that it stands still
 
 
 def sky_rows(r, sky, sy):
     """a graded sky's two pens, 6 and 7, in each of the background's 16 rows. A row starts in one colour and ends
-    in the next, mixed in whole lines, more of the second further down, so that it looks the same wherever
-    the background has scrolled to (main.c's new_tile()), and the row after it starts with that in the same pen: so the pens take turns"""
+    in the next, mixed in a pattern 2 pixels wide with more of the second every 4 lines (main.c's new_tile();
+    the background scrolls 2 pixels at a time there, so the pattern stands still), and the row after it starts with that in the same pen: so the pens take turns"""
     how, n = SKY[r]
     s = np.array(sky, float)
     top, low = {'day': (s * [.45, .45, .85], s + ([13, 14, 15] - s) * .55), 'night': (s * [.1, .1, .4], s + ([6, 5, 12] - s) * .6)}[how]
@@ -76,7 +76,7 @@ def sky_rows(r, sky, sy):
 
 def sky_line(pens, line, xs):
     """the sky's colours on a line of the background's map, at the map's columns xs: of its row's 8 pens"""
-    return np.repeat(pens[6 + ((SKY_LINES >> (line & 15) ^ line >> 4) & 1)][None], len(xs), 0)
+    return pens[6 + ((SKY_MIX[line & 3, np.asarray(xs) & 1] < (line & 12) // 2 + 1) ^ (line >> 4 & 1))]
 
 
 BOB_WT = 1.5                        # weight of enemies against foreground tiles

@@ -104,7 +104,7 @@ def render_frame(e, st, set_idx, sets, clean=False):
             o[y] = back[brow[y]][:6][P.dist(pal[bg[y]], back[brow[y]][:6]).argmin(1)]
             m = (pal[bg[y]] == pal[256]).all(1)
             line = (y + 16 + int(e.scroll[5])) & 255
-            o[y][m] = P.sky_line(back[brow[y]], line, np.nonzero(m)[0] + int(e.scroll[3]))
+            o[y][m] = P.sky_line(back[brow[y]], line, np.nonzero(m)[0])
         else: o[y] = back[brow[y]][P.dist(pal[bg[y]], back[brow[y]]).argmin(1)]
         c = front[(y + 16 + sy) >> 4 & 15]
         m = f[y]
