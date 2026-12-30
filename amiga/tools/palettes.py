@@ -54,83 +54,96 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
 SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
 TOP, BOT = 24, 208                  # the lines between the HUD's
 
-BOB_WT = .80                        # weight of enemies against foreground tiles
+BOB_WT = 1.5                        # weight of enemies against foreground tiles
+PAL_MEAN_WT, PAL_MAX_WT = .22, .18  # and of each sprite palette by itself: their mean, and the worst-served one
+TINT_WT = 1.0                       # penalty for a sprite palette as a whole changing hue: grey enemies stay grey
 SEAM_WT = 14.0                      # penalty for a foreground colour changing across a row boundary
 FLAT_WT = 1.6                       # penalty for adjacent foreground shades collapsing to one pen
 TEMPLE_FLEX_WT = .03                # keep per-row flex pen from striping temple walls
 
 
-def dither_fg_row(src, pal, y, xs):
-    """2x2 ordered FG dither matching main.c's nearest_fg() (cool dl<=38, warm dl<=26 & ch<=36)."""
-    src_f, pal_f = src.astype(float), pal.astype(float)
-    d = dist(src_f, pal_f)
-    i0 = d.argmin(1)
-    d0 = d[np.arange(len(src_f)), i0]
-    d2 = d.copy()
-    d2[np.arange(len(src_f)), i0] = 1e9
-    i1 = d2.argmin(1)
-    p0, p1 = pal_f[i0], pal_f[i1]
-    s_m, p0_m, p1_m = src_f @ M, p0 @ M, p1 @ M
-    mid_m = np.floor((p0_m + p1_m) / 2.0)
-    d_mid = ((s_m - mid_m) ** 2).sum(1)
-    dl = np.abs(p0_m[:, 0] - p1_m[:, 0])
-    ch = np.abs(p0_m[:, 1] - p1_m[:, 1]) + np.abs(p0_m[:, 2] - p1_m[:, 2])
-    cool = (src[:, 1] > src[:, 0] + 1) | (src[:, 2] > src[:, 0] + 1)
-    nz = src.sum(1) > 0
-    ok = np.where(cool, dl <= 38, (dl <= 26) & (ch <= 36))
-    use = nz & ok & (d_mid * 2 < d0)
-    pick = np.where(use & (((xs ^ y) & 1) == 1), i1, i0)
-    return pal[pick]
+def flat_pens(cols, pens, bob):
+    """pens (from 0) for the 16 colours of an arcade palette, as main.c's flat_pens() has them: the
+    nearest one or, about halfway to another, whichever keeps successive shades on different pens
+    (scenery's greens and blues among themselves, and its browns: a bush's shadow is not the trunk's neighbour). Scenery keeps
+    off a red pen much redder than the colour is, or brown rock and brick come out red"""
+    cols, pens = np.asarray(cols).astype(int), np.asarray(pens).astype(int)
+    m = M.astype(int)
+    c, p = cols @ m, pens @ m
+    d = ((c[:, None] - p[None]) ** 2).sum(2)
+    red = np.maximum(p[None, :, 1] - np.maximum(c[:, None, 1] + 6, 6), 0) * (not bob) * cols.any(1)[:, None]
+    d = d + np.minimum(6 * red * red, 30000)
+    out = d.argmin(1)
+    cools = (not bob) & ((cols[:, 1] > cols[:, 0] + 1) | (cols[:, 2] > cols[:, 0] + 1))
+    order = [i for i in np.argsort(-c[:, 0] - 256 * cools, kind='stable') if i and cols[i].any()]
+    shades = []                         # lightest first: colour, [(pen, what it costs)]
+    for i in order:
+        a = out[i]
+        cool = cools[i]
+        far_l, far_hue = (44, 42) if bob else (38, 1e9) if cool else (26, 36)
+        dl, hue = np.abs(p[a, 0] - p[:, 0]), np.abs(p[a, 1:] - p[:, 1:]).sum(1)
+        dm = ((c[i] - ((p[a] + p) >> 1)) ** 2).sum(1)
+        dm[(dl == 0) | (dl > far_l) | (hue > far_hue) | (dm * 2 >= d[i, a]) | (red[i] > 0)] = 1 << 20
+        b = dm.argmin()
+        shades.append((i, [(a, 0)] + ([(b, d[i, b] - d[i, a])] if dm[b] < 1 << 20 else [])))
+    if not shades: return out
+    cost, came = [x for _, x in shades[0][1]], []
+    for (h, was), (i, now) in zip(shades, shades[1:]):
+        gap = 6 * min(((c[h] - c[i]) ** 2).sum(), 300) * (cools[h] == cools[i])
+        v = np.array([[x + (gap if q == o else 2 * gap if p[q, 0] > p[o, 0] + 2 else 0) for x, (o, _) in zip(cost, was)]
+                      for q, _ in now])
+        came.append(v.argmin(1))
+        cost = [x + y for x, (_, y) in zip(v.min(1), now)]
+    z = int(np.argmin(cost))
+    for n in range(len(shades) - 1, -1, -1):
+        out[shades[n][0]] = shades[n][1][z][0]
+        if n: z = came[n - 1][z]
+    return out
 
 
-def dither_bob_pal(spal, usual):
-    """2x2 ordered bob pen pairs (pa, pb) matching main.c's nearest_bob()."""
+def flat_row(px, pal, pens, bob):
+    """a line's pixels, numbers of arcade colours, in the pens' colours"""
+    o = np.empty((len(px), 3), int)
+    for sp in np.unique(px >> 4):
+        m = px >> 4 == sp
+        o[m] = pens[flat_pens(pal[sp * 16:sp * 16 + 16], pens, bob)[px[m] & 15]]
+    return o
+
+
+MIX_L, MIX_HUE = 30, 36             # how far apart two pens of a mix may be: lightness, and the hues together
+MIX_L_SAME, MIX_HUE_SAME = 46, 14   # and two of nearly one hue, a dark and a light grey: those blend better
+
+
+def bob_pens(spal, usual):
+    """for the 16 colours of a sprite palette the two pens (from 0) that main.c's spr_pairs() checkers: the
+    same one twice, flat_pens()'s, unless soft_mix() there finds two close pens whose mean is clearly nearer"""
+    spal, usual = np.asarray(spal).astype(int), np.asarray(usual).astype(int)
+    m = M.astype(int)
+    pa = flat_pens(spal, usual, True)
+    pb = pa.copy()
     n = 6 if np.array_equal(usual[6], usual[0]) else 7
-    u_f = usual[:n].astype(float)
-    u_m = u_f @ M
-    s_f = spal[1:].astype(float)
-    s_m = s_f @ M
-    d = dist(s_f, u_f)
-    i0 = d.argmin(1)
-    d0 = d[np.arange(15), i0]
-    pa = np.zeros(16, int)
-    pb = np.zeros(16, int)
-    pa[1:] = i0
-    pb[1:] = i0
-    for i in range(15):
-        if spal[i + 1].sum() == 0: continue
-        ba, bb, bsc = i0[i], i0[i], d0[i]
-        for a in range(n):
-            for b in range(a + 1, n):
-                dl = abs(u_m[a, 0] - u_m[b, 0])
-                if dl > 44: continue
-                if abs(u_m[a, 1] - u_m[b, 1]) + abs(u_m[a, 2] - u_m[b, 2]) > 42: continue
-                mid_m = np.floor((u_m[a] + u_m[b]) / 2.0)
-                dm = float(((s_m[i] - mid_m) ** 2).sum())
-                if dm * (3 if dl > 32 else 2) >= d0[i]: continue
-                sc = dm + (int(dl * dl) >> 4)
-                if sc < bsc: bsc, ba, bb = sc, a, b
-        pa[i + 1], pb[i + 1] = ba, bb
+    c, p = spal @ m, usual[:n] @ m
+    for h in range(1, 16):
+        d0 = ((c[h] - usual @ m) ** 2).sum(1).min()
+        if not spal[h].any() or not d0: continue
+        best = d0
+        for i in range(n):
+            for j in range(i + 1, n):
+                dl, hue = abs(p[i, 0] - p[j, 0]), np.abs(p[i, 1:] - p[j, 1:]).sum()
+                if (dl > MIX_L or hue > MIX_HUE) and (dl > MIX_L_SAME or hue > MIX_HUE_SAME): continue
+                dm = ((c[h] - ((p[i] + p[j]) >> 1)) ** 2).sum()
+                if dm * 2 < d0 and dm < best: best, pa[h], pb[h] = dm, i, j
     return pa, pb
 
 
-def dither_bob_dist(cols, fixed, max_dl=44.0, max_ch=42.0):
-    """Effective M-space squared distance under main.c's 2x2 bob dithering rules."""
-    fm, cm = fixed @ M, cols @ M
-    d0 = ((cm[:, None, :] - fm[None, :, :]) ** 2).sum(2).min(1)
-    best = d0.copy()
-    nz = cols.sum(1) > 0
-    K = len(fixed)
-    for a in range(K):
-        for b in range(a + 1, K):
-            dl = abs(fm[a, 0] - fm[b, 0])
-            if dl > max_dl: continue
-            if max_ch is not None and abs(fm[a, 1] - fm[b, 1]) + abs(fm[a, 2] - fm[b, 2]) > max_ch: continue
-            dm = ((cm - np.floor((fm[a] + fm[b]) / 2.0)) ** 2).sum(1)
-            mult = 3.0 if (max_ch is not None and dl > 32.0) else 2.0
-            eff = dm + 0.0625 * (dl ** 2)
-            best = np.where(nz & (dm * mult < d0) & (eff < best), eff, best)
-    return best
+def bob_row(px, pal, usual, y, xs):
+    """a line's sprite pixels, numbers of arcade colours at columns xs, in the pens' colours"""
+    o = np.empty((len(px), 3), int)
+    for sp in np.unique(px >> 4):
+        m = px >> 4 == sp
+        pa, pb = bob_pens(pal[sp * 16:sp * 16 + 16], usual)
+        o[m] = usual[np.where(((xs[m] ^ y) & 1) == 1, pb[px[m] & 15], pa[px[m] & 15])]
+    return o
 
 
 def count(px):
@@ -386,7 +399,13 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
     def pal_protection(fixed):
         if not active_pals: return 0.0
         per = [(dist(pc, fixed).min(1) * pw).sum() for pc, pw in active_pals]
-        return .22 * (sum(per) / len(per)) + .18 * max(per)
+        return PAL_MEAN_WT * (sum(per) / len(per)) + PAL_MAX_WT * max(per) + tint(fixed)
+
+    def tint(fixed):
+        if not active_pals or not TINT_WT: return 0.0
+        off = [(((pc - fixed[dist(pc, fixed).argmin(1)]) * pw[:, None]).sum(0) @ M)[1:] for pc, pw in active_pals]
+        per = [(x ** 2).sum() for x in off]
+        return TINT_WT * (sum(per) / len(per) + max(per))
 
     def temple_flex_penalty(fixed, flex):
         if not n_flex or temple is None: return 0.0
@@ -575,25 +594,20 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
         g_d = 1 if r_d == 2 else min(fixed[dj, 1], 1)
         fixed[dj] = np.array([r_d, g_d, 0], float)
 
-    # Dither-aware polish: nudge non-dark steady pens toward gamut corners (e.g. teal/gold/white)
-    # that 2x2 bob dithering & cool FG dithering blend cleanly, while keeping temples consistent.
-    def eval_dither_aware(fx, fl):
-        err = (dither_bob_dist(bob_col, fx) * bob_wt).sum() if len(bob_col) else 0.0
+    # Polish: nudge non-dark steady pens one step at a time, while keeping temples consistent. The sprites'
+    # soft mixes (see bob_pens) are left out: counting on them would spread the pens until every sprite is checkered.
+    def eval_polish(fx, fl):
+        err = (dist(bob_col, fx).min(1) * bob_wt).sum() if len(bob_col) else 0.0
         if len(txt_col): err += (dist(txt_col, fx).min(1) * txt_wt).sum()
         if active_pals:
-            per = [(dither_bob_dist(pc, fx) * pw).sum() for pc, pw in active_pals]
-            err += .24 * (sum(per) / len(per)) + .20 * max(per)
+            per = [(dist(pc, fx).min(1) * pw).sum() for pc, pw in active_pals]
+            err += PAL_MEAN_WT * (sum(per) / len(per)) + PAL_MAX_WT * max(per) + tint(fx)
         fg_e = fl_e = sm_e = 0.0
         for k in range(16):
             c, w = row_items[k]
             if len(c):
                 pk = np.vstack([fx, fl[k]]) if n_flex else fx
-                d_fg = dist(c, pk).min(1)
-                cool = (c[:, 1] > c[:, 0] + 1) | (c[:, 2] > c[:, 0] + 1)
-                d_fg = d_fg.copy()
-                if cool.any():
-                    d_fg[cool] = np.minimum(d_fg[cool], dither_bob_dist(c[cool], pk, max_dl=38.0, max_ch=None))
-                fg_e += (d_fg * w).sum()
+                fg_e += (dist(c, pk).min(1) * w).sum()
                 fl_e += flat_cost_row(k, pk)
         if n_flex:
             for ka, kb, c, w in seam_items:
@@ -605,7 +619,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
             t_e = 0.08 * (dist(t_cols, fx).min(1) * t_w).sum() + temple_flex_penalty(fx, fl)
         return err + fg_e + sm_e + .25 * fl_e + t_e
 
-    cur_da = eval_dither_aware(fixed, flex)
+    cur_da = eval_polish(fixed, flex)
     for _ in range(3):
         moved = False
         for j in range(n_fixed):
@@ -617,7 +631,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
                         if nv < 0 or nv > 15: continue
                         old = fixed[j, ch]
                         fixed[j, ch] = nv
-                        sc = eval_dither_aware(fixed, flex)
+                        sc = eval_polish(fixed, flex)
                         if sc < cur_da - 1e-6:
                             cur_da = sc; moved = True
                         else:
@@ -674,22 +688,11 @@ def main():
                 o[y] = near(pal[bg[y]], back[row[y]])
                 c = front[(y + 16 + int(e.scroll[2])) >> 4 & 15]
                 m = f[y]
-                if m.any():
-                    xs = np.nonzero(m)[0]
-                    o[y][m] = dither_fg_row(a[y][m], c, y + int(e.scroll[2]), xs + int(e.scroll[0]))
+                if m.any(): o[y][m] = flat_row(full[y][m], pal, c, False)
                 m = t[y]
                 if m.any(): o[y][m] = c[dist(a[y][m], usual).argmin(1)]
                 m = b[y]
-                if m.any():
-                    xs = np.nonzero(m)[0]
-                    fi = full[y, xs]
-                    pens = np.empty(len(xs), int)
-                    for sp in np.unique(fi >> 4):
-                        pa, pb = dither_bob_pal(pal[sp * 16:sp * 16 + 16], usual)
-                        sm = (fi >> 4) == sp
-                        ci = fi[sm] & 15
-                        pens[sm] = np.where(((xs[sm] ^ y) & 1) == 1, pb[ci], pa[ci])
-                    o[y][m] = c[pens]
+                if m.any(): o[y][m] = bob_row(full[y][m], pal, usual, y, np.nonzero(m)[0])
             pl = (full != e.indices(14)) & (full < 16)
             o[pl] = a[pl]
             prev.append(np.hstack([a, o]))

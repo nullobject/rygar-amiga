@@ -137,96 +137,100 @@ static u16 nearest(u16 c, const u16 *pens, u16 n) {
   return best;
 }
 
-/* foreground pen pair (low nibble even X, high nibble odd X): 2x2 dithers foliage/water and low-contrast warm shades */
-static RARE u8 nearest_fg(u16 c, const u16 *pens) {
-  const s16 *q = near_at, *p0, *p1;
-  s16 r = c >> 8, g = c >> 4 & 15, b = c & 15;
-  s16 l = 2 * r + 4 * g + b, m = r - g, y = b - g;
-  u16 k, b0 = 0, b1 = 0, d0 = 65535, d1 = 65535;
-  if (pens != near_pens) load_pens(pens);
-  m = m + m + m; y = y + y + b - r;
-  for (k = 0; k < 7; k++, q += 3) {
-    s16 d = l - q[0];
-    u16 sum = (u16)(d * d);
-    if (sum >= d1) continue;
-    d = m - q[1]; sum += (u16)(d * d);
-    if (sum >= d1) continue;
-    d = y - q[2]; sum += (u16)(d * d);
-    if (sum < d0) { d1 = d0; b1 = b0; d0 = sum; b0 = k; }
-    else if (sum < d1) { d1 = sum; b1 = k; }
-  }
-  if (c && d0) {
-    u16 cool = g > r + 1 || b > r + 1;
-    s16 dl, d;
-    u16 dm;
-    p0 = near_at + b0 + b0 + b0; p1 = near_at + b1 + b1 + b1;
-    dl = p0[0] - p1[0]; if (dl < 0) dl = -dl;
-    if (dl <= (cool ? 38 : 26)) {
-      if (!cool) {
-        s16 cm = p0[1] - p1[1], cy = p0[2] - p1[2];
+/* pens (from 0) for the 15 colours of an arcade palette, own[0..6] to choose from. Each takes its nearest
+ * pen or, if it lies about halfway to another one, perhaps that: whatever keeps shades that follow each
+ * other in lightness on different pens, so that texture survives where nothing is dithered. Scenery keeps off
+ * a pen much redder than the colour is, or brown rock and brick come out red. tools/palettes.py's flat_pens()
+ * is the same */
+#define RED 6 /* how much redder (in m) a scenery pen may be for free */
+#define RED_PEN 6 /* and no pen this little red counts: browns and darks, which the bushes' shadows need */
+static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
+  static struct shade { s16 l, m, y, key; u16 more; u8 i, pen[2], from; } s[15];
+  struct shade *e = s, *w;
+  u32 cost[2];
+  u16 i, k, z, o, cool;
+  for (i = 1; i < 16; i++) {
+    u16 c = p[i], a = nearest(c, own, 7), b = a, d0 = near_d, best = 65535;
+    const s16 *pa = near_at + a + a + a, *q = near_at;
+    s16 l = near_l, m = near_m, y = near_y, d, lim, key;
+    out[i] = a;
+    if (!c) continue;
+    cool = !is_bob && ((c >> 4 & 15) > (c >> 8) + 1 || (c & 15) > (c >> 8) + 1);
+    key = cool ? l + 256 : l; /* scenery's greens and blues first, then its browns: each among themselves */
+    lim = m + RED; if (lim < RED_PEN) lim = RED_PEN;
+    if (!is_bob && pa[1] > lim) {
+      for (k = 0, d0 = 65535; k < 7; k++, q += 3) {
+        s16 ex = q[1] - lim;
+        u16 sum = 0;
+        if (ex > 0) {
+          sum = (u16)(ex * ex);
+          if (sum > 5000) sum = 30000; else { sum += sum + sum; sum += sum; }
+          if (sum >= d0) continue;
+        }
+        d = l - q[0]; sum += (u16)(d * d);
+        if (sum >= d0) continue;
+        d = m - q[1]; sum += (u16)(d * d);
+        if (sum >= d0) continue;
+        d = y - q[2]; sum += (u16)(d * d);
+        if (sum < d0) { d0 = sum; a = k; }
+      }
+      out[i] = b = a; pa = near_at + a + a + a; q = near_at;
+    }
+    if (d0) {
+      s16 far_l = is_bob ? 44 : cool ? 38 : 26, far_hue = is_bob ? 42 : cool ? 0x7fff : 36;
+      for (k = 0; k < 7; k++, q += 3) {
+        s16 dl = pa[0] - q[0], cm = pa[1] - q[1], cy = pa[2] - q[2];
+        u16 dm;
+        if (dl < 0) dl = -dl;
+        if (!dl || dl > far_l || (!is_bob && q[1] > lim)) continue;
         if (cm < 0) cm = -cm;
         if (cy < 0) cy = -cy;
-        if (cm + cy > 36) return (u8)((b0 + 1) | ((b0 + 1) << 4));
+        if (cm + cy > far_hue) continue;
+        d = l - ((pa[0] + q[0]) >> 1); dm = (u16)(d * d);
+        d = m - ((pa[1] + q[1]) >> 1); dm += (u16)(d * d);
+        d = y - ((pa[2] + q[2]) >> 1); dm += (u16)(d * d);
+        if ((u16)(dm + dm) < d0 && dm < best) { best = dm; b = k; }
       }
-      d = l - ((p0[0] + p1[0]) >> 1); dm = (u16)(d * d);
-      d = m - ((p0[1] + p1[1]) >> 1); dm += (u16)(d * d);
-      d = y - ((p0[2] + p1[2]) >> 1); dm += (u16)(d * d);
-      if ((u16)(dm + dm) < d0) return (u8)((b0 + 1) | ((b1 + 1) << 4));
     }
+    for (w = e++; w > s && w[-1].key < key; w--) *w = w[-1]; /* lightest first */
+    w->key = key; w->l = l; w->m = m; w->y = y; w->i = i; w->pen[0] = a; w->pen[1] = b;
+    q = near_at + b + b + b;
+    d = l - q[0]; k = (u16)(d * d);
+    d = m - q[1]; k += (u16)(d * d);
+    d = y - q[2]; k += (u16)(d * d);
+    w->more = k - d0;
   }
-  return (u8)((b0 + 1) | ((b0 + 1) << 4));
-}
-
-/* precomputed valid steady-pen dither pairs for the current round's bobs */
-struct bob_pair { s16 l, m, y; u8 bias, pair; };
-static struct bob_pair bob_pairs[21];
-static u16 nbob_pairs;
-
-static SMALL void init_bob_pairs(void) {
-  const s16 *pa, *pb;
-  struct bob_pair *bp = bob_pairs;
-  u16 a, j, n = pens_bob[6] == pens_bob[0] ? 6 : 7; /* skip duplicated scenery slot */
-  load_pens(pens_bob);
-  for (a = 0, pa = near_at; a < n; a++, pa += 3)
-    for (j = a + 1, pb = pa + 3; j < n; j++, pb += 3) {
-      s16 dl = pa[0] - pb[0], cm = pa[1] - pb[1], cy = pa[2] - pb[2];
-      if (dl < 0) dl = -dl;
-      if (dl > 44) continue;
-      if (cm < 0) cm = -cm;
-      if (cy < 0) cy = -cy;
-      if (cm + cy > 42) continue;
-      bp->l = (pa[0] + pb[0]) >> 1;
-      bp->m = (pa[1] + pb[1]) >> 1;
-      bp->y = (pa[2] + pb[2]) >> 1;
-      bp->bias = (u8)((u16)(dl * dl) >> 4);
-      bp->pair = (u8)((a + 1) | ((j + 1) << 4));
-      bp++;
+  if (e == s) return;
+  /* the cheapest way through the shades: twice the usual price for one that comes out lighter than the one before */
+#define NEVER 0x40000000UL
+  cost[0] = 0; cost[1] = s->pen[1] == s->pen[0] ? NEVER : s->more;
+  for (w = s + 1; w < e; w++) {
+    u32 now[2];
+    s16 d = w[-1].l - w->l;
+    u16 gap = (u16)(d * d);
+    d = w[-1].m - w->m; gap += (u16)(d * d);
+    d = w[-1].y - w->y; gap += (u16)(d * d);
+    if (gap > 300) gap = 300;
+    if ((w[-1].key ^ w->key) & 256) gap = 0;
+    gap = gap + gap + gap; gap += gap;
+    w->from = 0;
+    now[1] = NEVER;
+    for (z = 0; z < (w->pen[1] == w->pen[0] ? 1 : 2); z++) {
+      u16 pen = w->pen[z];
+      now[z] = NEVER;
+      for (o = 0; o < 2; o++) {
+        u16 was = w[-1].pen[o];
+        u32 v = cost[o];
+        if (pen == was) v += gap;
+        else if (near_at[pen + pen + pen] > near_at[was + was + was] + 2) v += gap + gap;
+        if (v < now[z]) { now[z] = v; if (o) w->from |= 1 << z; }
+      }
+      if (z) now[z] += w->more;
     }
-  nbob_pairs = bp - bob_pairs;
-}
-
-/* bob pen pair (low nibble even X, high odd X): 2x2 dithers intermediate shades across steady pens */
-static SMALL u8 nearest_bob(u16 c) {
-  u16 b0 = nearest(c, pens_bob, 7), d0 = near_d;
-  u8 best = (u8)((b0 + 1) | ((b0 + 1) << 4));
-  if (c && d0) {
-    const struct bob_pair *bp = bob_pairs;
-    s16 l = near_l, m = near_m, y = near_y;
-    u16 k, bsc = d0;
-    for (k = nbob_pairs; k; k--, bp++) {
-      s16 d = l - bp->l;
-      u16 dm = (u16)(d * d);
-      if (dm >= bsc) continue;
-      d = m - bp->m; dm += (u16)(d * d);
-      if (dm >= bsc) continue;
-      d = y - bp->y; dm += (u16)(d * d);
-      if ((u16)(dm + dm) >= d0) continue;
-      if (bp->bias > 64 && (u16)(dm + dm + dm) >= d0) continue; /* dl > 32 */
-      dm += bp->bias;
-      if (dm < bsc) { bsc = dm; best = bp->pair; }
-    }
+    cost[0] = now[0]; cost[1] = now[1];
   }
-  return best;
+  z = cost[1] < cost[0];
+  while (w-- > s) { out[w->i] = w->pen[z]; if (w > s) z = w->from >> z & 1; }
 }
 
 /* pen's bits: bit 0 of the four bytes, planes 0 to 3 */
@@ -250,31 +254,22 @@ static const u32 *colours(u16 kind, u16 colour) {
 
 static u32 pen_tab[16];
 
-/* the rows of the foreground have their own colours too; tab_fg_ok is 1 if flat, 2 if 2x2 dithered */
+/* the rows of the foreground have their own colours too */
 static const u32 *fg_colours(u16 row, u16 colour) {
-  static u32 t[48];
+  static u32 t[16];
   static u16 fg_last;
-  u16 key = row << 4 | colour;
-  u8 *pens = tab_fg[row][colour], ok = tab_fg_ok[row][colour];
-  u16 i;
-  if (ok && fg_last == key) return t;
-  if (!ok) {
-    const u16 *own = pens_fg + MULU(row, 7);
-    ok = 1;
-    for (i = 1; i < 16; i++) {
-      u8 p = nearest_fg(pal0[0x200 + colour * 16 + i], own);
-      pens[i] = p;
-      if ((p & 15) != (p >> 4)) ok = 2;
-    }
-    tab_fg_ok[row][colour] = ok;
+  u16 key = row << 4 | colour, i;
+  u8 *pens = tab_fg[row][colour];
+  if (tab_fg_ok[row][colour] && fg_last == key) return t;
+  if (!tab_fg_ok[row][colour]) {
+    const u16 *own = pens_fg + MULU(row, 7), *q = pens_fg + 6;
+    for (i = 0; i < 16 && !(tab_fg_ok[i][colour] && *q == own[6]); i++) q += 7; /* rows differ in their last pen alone */
+    if (i < 16) { const u8 *o = tab_fg[i][colour]; for (i = 1; i < 16; i++) pens[i] = o[i]; }
+    else flat_pens(pal0 + 0x200 + colour * 16, own, 0, pens);
+    tab_fg_ok[row][colour] = 1;
   }
   fg_last = key;
-  for (i = 1; i < 16; i++) {
-    u8 p = pens[i];
-    u32 a = pen_tab[p & 15];
-    t[i] = a;
-    if (ok == 2) { t[i + 32] = a; t[i + 16] = pen_tab[p >> 4]; }
-  }
+  for (i = 1; i < 16; i++) t[i] = pen_tab[pens[i] + 1];
   return t;
 }
 
@@ -342,21 +337,11 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
   } else {
     u16 colour = attr >> 4;
     t = l->bg ? bg_colours(row, colour) : fg_colours(row, colour);
-    if (!l->bg && tab_fg_ok[row][colour] == 2) {
-      for (y = 0; y < 16; y++) {
-        const u32 *ty = y & 1 ? t + 16 : t;
-        u32 a = eight_dither(s, ty), b = eight_dither(s + 32, ty);
-        movep(a, d); movep(b, d + 1);   /* the fourth bytes go where the next line will, see main() */
-        d += 6;
-        s += y == 7 ? 36 : 4;
-      }
-    } else {
-      for (y = 0; y < 16; y++) {
-        u32 a = eight(s, t), b = eight(s + 32, t);
-        movep(a, d); movep(b, d + 1);
-        d += 6;
-        s += y == 7 ? 36 : 4;
-      }
+    for (y = 0; y < 16; y++) {
+      u32 a = eight(s, t), b = eight(s + 32, t);
+      movep(a, d); movep(b, d + 1);   /* the fourth bytes go where the next line will, see main() */
+      d += 6;
+      s += y == 7 ? 36 : 4;
     }
   }
   return (const u16 *)(pool_start + l->slot[h]);
@@ -937,29 +922,69 @@ SMALL void flush_bobs(void) {
 
 static void bob_room(u32 n) { if (bob_pool + n > (u8 *)BOB_POOL_END) flush_bobs(); }
 
-/* two pixels at once: sprites use 2 KB (even-y + odd-y for 2x2 dither), text uses 1 KB (flat) */
+/* a bob's colour as a 2x2 mix of two pens (one | other << 4, from 0), or 0xff. Only pens that are close:
+ * the pattern has to stay soft. Two of nearly one hue may be further apart in lightness, a grey and
+ * black: those blend better, and an enemy of one hue has no other shading. And only where their mean
+ * is clearly nearer than any pen is. tools/palettes.py's bob_pens() is the same */
+#define MIX_L 30
+#define MIX_HUE 36
+#define MIX_L_SAME 46
+#define MIX_HUE_SAME 14
+static SMALL u8 soft_mix(u16 c) {
+  const s16 *pa, *pb;
+  s16 l, m, y;
+  u16 d0, best, i, j, n = pens_bob[6] == pens_bob[0] ? 6 : 7; /* skip duplicated scenery slot */
+  u8 r = 0xff;
+  nearest(c, pens_bob, 7);
+  l = near_l; m = near_m; y = near_y; best = d0 = near_d;
+  if (!c || !d0) return r;
+  for (i = 0, pa = near_at; i < n; i++, pa += 3)
+    for (j = i + 1, pb = pa + 3; j < n; j++, pb += 3) {
+      s16 dl = pa[0] - pb[0], cm = pa[1] - pb[1], cy = pa[2] - pb[2], d;
+      u16 dm;
+      if (dl < 0) dl = -dl;
+      if (dl > MIX_L_SAME) continue;
+      if (cm < 0) cm = -cm;
+      if (cy < 0) cy = -cy;
+      cm += cy;
+      if ((dl > MIX_L || cm > MIX_HUE) && cm > MIX_HUE_SAME) continue;
+      d = l - ((pa[0] + pb[0]) >> 1); dm = (u16)(d * d);
+      d = m - ((pa[1] + pb[1]) >> 1); dm += (u16)(d * d);
+      d = y - ((pa[2] + pb[2]) >> 1); dm += (u16)(d * d);
+      if ((u16)(dm + dm) < d0 && dm < best) { best = dm; r = (u8)(i | j << 4); }
+    }
+  return r;
+}
+
+/* two pixels at once: sprites use 2 KB (even-y + odd-y for the 2x2 mixes), text uses 1 KB */
 #define NSPR 9
 #define NTEXT 2
 static u32 *spr_pair[NSPR], *text_pair[NTEXT];
 static u8 spr_tag[NSPR], spr_next;
 static u8 text_tag[NTEXT], text_next;
 
+static void all_pairs(u32 *d, const u32 *t) {
+  u16 h, l;
+  for (h = 0; h < 16; h++) { u32 v = t[h] << 1; for (l = 0; l < 16; l++) *d++ = v | t[l]; }
+}
+
 static RARE const u32 *spr_pairs(u16 colour) {
-  u8 tag = (u8)(colour + 1);
+  u8 tag = (u8)(colour + 1), own[16];
   u16 i, h, l;
-  const u16 *p;
+  const u16 *p = pal0 + colour * 16;
   u32 *d, *e, ta[16], tb[16];
   for (i = 0; i < NSPR; i++) if (spr_tag[i] == tag) return spr_pair[i];
   i = spr_next;
   if (++spr_next == NSPR) spr_next = 0;
   spr_tag[i] = tag;
   d = spr_pair[i]; e = d + 256;
-  p = pal0 + colour * 16;
+  flat_pens(p, pens_bob, 1, own);
   ta[0] = tb[0] = 0;
   for (h = 1; h < 16; h++) {
-    u8 pair = nearest_bob(p[h]);
-    ta[h] = pen_tab[(pair & 15) + 8];
-    tb[h] = pen_tab[(pair >> 4) + 8];
+    u8 mix = soft_mix(p[h]);
+    if (mix == 0xff) mix = own[h] | own[h] << 4;
+    ta[h] = pen_tab[(mix & 15) + 1 + 8];  /* plane 3: the mask */
+    tb[h] = pen_tab[(mix >> 4) + 1 + 8];
   }
   for (h = 0; h < 16; h++) {
     u32 va = ta[h] << 1, vb = tb[h] << 1;
@@ -970,16 +995,12 @@ static RARE const u32 *spr_pairs(u16 colour) {
 
 static RARE const u32 *text_pairs(u16 colour) {
   u8 tag = (u8)(colour + 1);
-  u16 i, h, l;
-  u32 *d;
-  const u32 *t;
+  u16 i;
   for (i = 0; i < NTEXT; i++) if (text_tag[i] == tag) return text_pair[i];
   i = text_next;
   if (++text_next == NTEXT) text_next = 0;
   text_tag[i] = tag;
-  d = text_pair[i];
-  t = colours(K_TEXT, colour);
-  for (h = 0; h < 16; h++) { u32 v = t[h] << 1; for (l = 0; l < 16; l++) *d++ = v | t[l]; }
+  all_pairs(text_pair[i], colours(K_TEXT, colour));
   return text_pair[i];
 }
 
@@ -1894,7 +1915,6 @@ static SMALL void change_set(s16 n) {
   for (i = 0; i < NSPR; i++) spr_tag[i] = 0;
   for (i = 0; i < NTEXT; i++) text_tag[i] = 0;
   for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = tab_fg_ok[k][i] = 0;
-  init_bob_pairs();
   for (k = 0, q = pens_fg; k < 16; k++) for (i = 0; i < 7; i++) *m++ = (u32)(0x182 + i * 2) << 16 | *q++;
   for (k = 0; k < 16; k++) for (i = 0; i < 8; i++) pen_moves[k][i] = (u32)(i ? 0x190 + i * 2 : 0x180) << 16 | pens_bg[k * 8 + i];
   flush_tiles();

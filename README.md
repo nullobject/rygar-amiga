@@ -17,7 +17,7 @@ recordings, or `.adf` images). Put the MAME `rygar` ROM set, unzipped, in
 An Amiga with the OCS/ECS chipset and **1 MB of chip RAM** (0 Slow/Fast RAM,
 Kickstart 1.3): an A500 Plus, A600, or a late A500 whose trapdoor expansion is
 switched to chip RAM. The display uses dual playfields (an 8-colour parallax
-background and a 7-colour foreground with 2×2 ordered dithering, both
+background and a 7-colour foreground whose enemies mix close colours 2×2, both
 recoloured by the copper every 16 lines), hardware sprites for Rygar and his
 Diskarmor shield, and 16-colour top and bottom HUD strips — double-buffered and
 drawn at 25 fps with the translated arcade game logic running two 50 Hz ticks
@@ -118,10 +118,10 @@ rapid taps and releases are never dropped.
 - `amiga/` — the Amiga OCS engine, Paula audio driver, asset generators, and test/benchmark harnesses
   - `src/main.c`, `src/ui.c`, `src/start.s`, `src/engine.h`, `src/hw.h` —
     bare-metal OCS engine: dual-playfield scrolling rings (`fg` + `bg`),
-    16-line copper palette splits, 2×2 ordered FG/bob dithering, hardware-sprite
+    16-line copper palette splits, contrast-keeping FG pen choice, soft 2×2 bob mixes, hardware-sprite
     Rygar & Diskarmor shield, sun-round backdrop layer, 16-colour top/bottom
     HUD, options screen, VBlank/CIA-A keyboard ISR, and hand-written 68000 hot
-    paths (`_eight`, `_eight_dither`, `_copy_longs`, `_diff_words`,
+    paths (`_eight`, `_copy_longs`, `_diff_words`,
     `_blit_sprites`, `_convert`, `_sprite_list`)
   - `src/rt.s`, `src/verify_rt.s` — two-thread coroutine runtime (`game_start`,
     `game_tick`, `yield`, `ldir`, `lddr`) for the translated Z80 main loop and
@@ -132,7 +132,7 @@ rapid taps and releases are never dropped.
     `checksound.py`
   - `src/boot.s`, `src/link.ld` — 1 KB AmigaDOS bootblock loader, AmigaDOS
     hard-drive launcher (`-DHD`), and fixed Chip RAM linker map
-  - `tools/palettes.py`, `tools/packpal.py` — offline dither-aware DP palette
+  - `tools/palettes.py`, `tools/packpal.py` — offline DP palette
     solver (6 steady foreground pens + 1 scenery-only per-row copper pen, plus
     8 per-row background pens) and C table packer
   - `tools/sounds.py` — converts arcade YM3526 FM instruments and MSM5205 ADPCM
@@ -153,10 +153,12 @@ rapid taps and releases are never dropped.
 - **Dual playfield & copper splits:** Playfield 2 holds the scrolling parallax
   background (8 colours per 16-line band) and Playfield 1 holds the foreground,
   enemies, and text (6 steady pens shared across rows for bobs/text/trunks/temples
-  plus 1 scenery-only per-row copper pen, with 2×2 ordered dithering for
-  foliage, rocks, and bob shading). Rygar and his shield are drawn with Amiga
-  hardware sprites, and sun rounds composite the rising sun behind the
-  background.
+  plus 1 scenery-only per-row copper pen). Scenery is not dithered: a shade
+  about halfway between two pens takes the one that keeps it apart from its
+  neighbouring shades, so foliage, soil, and rock stay textured. Enemies mix
+  two pens 2×2 for a shade in between, but only pens that are close or of
+  nearly one hue, so the pattern stays soft. Rygar and his shield are drawn with Amiga hardware
+  sprites, and sun rounds composite the rising sun behind the background.
 - **4-channel Paula audio:** `audio.c` executes the arcade's own 9 music and 9
   effect tracks at 122 ticks/s, assigning the 4 loudest active channels to Paula
   with sound effects prioritised. Each YM3526 FM instrument is synthesised as
@@ -228,7 +230,7 @@ data, playfield rings, copper lists, and tile/bob caches fit inside a fixed
 
 | Chip RAM range | size | contents |
 | --- | ---: | --- |
-| `0x01000`–`0x1FFFF` | 124 KB | 68000 engine, translated Z80 code, palettes & sound tables (~1.3 KB free; tail reused for `text_pair`) |
+| `0x01000`–`0x1FFFF` | 124 KB | 68000 engine, translated Z80 code, palettes & sound tables (~1.1 KB free; tail reused for `text_pair`) |
 | `0x20000`–`0x37FFF` | 96 KB | Banked + fixed Z80 ROMs (unused code ranges overlaid with `sound_chip.bin` waves & samples) |
 | `0x38000`–`0x9FFFF` | 416 KB | Original arcade `char`, `fg`, `bg`, and `spr` graphics ROMs |
 | `0xA0000`–`0xEC7FF` | 306 KB | Dual-playfield rings, copper lists, HUD, sun buffers, tile & bob pools |
