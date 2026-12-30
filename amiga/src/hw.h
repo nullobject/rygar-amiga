@@ -94,9 +94,16 @@ u32 eight(const u8 *s __asm__("a0"), const u32 *t __asm__("a1"));
 void copy_longs(u32 *to, const u32 *from, u32 n);
 u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs, const u8 *base); /* offsets from base of the words that changed */
 
-/* an 8 x 8 tile of a sprite: t has the plane bits of two pixels for each byte value. Three
- * planes bpr bytes apart to dst, the mask three times to dst + mask; flip bit 0 x, bit 1 y,
- * bit 2 2x2 mixes (odd-y table at t + 256 longs) */
-void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip);
+/* an 8 x 8 tile of text: t has the plane bits of two pixels for each byte value. Three planes bpr bytes apart
+ * to dst, the mask three times to dst + mask */
+void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask);
+/* a whole sprite, tiles of them high, with the 2x2 mixes (the odd lines' table at t + 256 longs): its planes are
+ * bpr bytes apart. src has the tiles of each pair of columns, left to right as they are drawn: from the top one
+ * down, the left and the right one of each. flip bit 0 mirrors every tile, bit 1 draws the lines from the last up */
+void convert_bob(const u8 **src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip, u32 tiles);
+/* a strip of a hardware sprite, 16 pixels wide and tiles of them high: for each line two words of planes 0 and 1
+ * to dst, and after all of those two of planes 2 and 3. src has the left and the right tile of each pair, top to
+ * bottom as they are drawn; with flip bit 1 their lines are read from the last one up */
+void convert_strip(const u8 **src, const u32 *t, u16 *dst, u32 tiles, u32 flip);
 
 #endif

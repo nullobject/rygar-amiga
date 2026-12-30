@@ -614,8 +614,8 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   static u8 lost;
   u16 *changed = changed_map;
   static u32 cells[16];             /* of the columns from lo on, those that changed */
-  u16 rows = 0;
-  s16 d = (sx - l->sx) & 511, c0, c1, c;
+  u16 rows = 0, anim = 0;
+  s16 d = (sx - l->sx) & 511, c0, c1, c, lo0;
   u16 n, k;
   if (d > 255) d -= 512;
   l->sx = sx;
@@ -635,8 +635,17 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
   c1 = c0 + 16;
   if (redraw || (phase & 1) == l->bg) n = diff_map(l->ram, (u8 *)l->shadow, changed, 512, redraw || !(phase & 6));
   else { changed = edge; n = d ? diff_edge(l, l->left ? c0 : c1 - 1, changed) : 0; }
+  /* Half a row or more at once is scenery that moves, like the lava, and not the map going on: all of the row
+   * that is drawn is drawn again, out of view too. Else the columns there would be drawn again whole, every time */
+  if (n >= 8) {
+    u32 count[4];
+    count[0] = count[1] = count[2] = count[3] = 0;
+    for (k = 0; k < n; k++) { u16 row = (changed[k] & 511) >> 5; if (++((u8 *)count)[row] == 8) anim |= 1 << row; }
+  }
+  lo0 = l->lo;                          /* the cells' bits count from here, whatever becomes of lo */
   for (k = 0; k < n; k++) {
-    u16 i = changed[k] & 511, e;
+    u16 i = changed[k] & 511, e, row = i >> 5;
+    if (anim >> row & 1) continue;
     if (((i - l->part) & 31) <= 1 || ((i + 1 - l->part) & 31) == 0) l->part = NO_PART;
     for (e = i + 2; i < e; i++) {
       c = c0 + ((i - c0) & 31);
@@ -644,8 +653,13 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
       /* the game writes over columns that are out of view: they aren't drawn any more */
       if (c < c0) { if (c >= l->lo) l->lo = c + 1; continue; }
       if (c > c1) { if (c <= l->hi) l->hi = c - 1; continue; }
-      if (c >= l->lo && c <= l->hi) { u16 row = i >> 5; cells[row] |= 1UL << (c - l->lo); rows |= 1 << row; }
+      if (c >= l->lo && c <= l->hi) { cells[row] |= 1UL << (c - lo0); rows |= 1 << row; }
     }
+  }
+  if (anim && l->hi >= l->lo) {
+    u32 all = ((2UL << (l->hi - l->lo)) - 1) << (l->lo - lo0);
+    rows |= anim;
+    for (k = 0; anim; k++, anim >>= 1) if (anim & 1) { cells[k] |= all; if (k < l->cells) l->part = NO_PART; }
   }
   if (rows && l->bg) sun_stale = 1;
   /* a row at a time into the clean bitmap, and in one go to the others: the lava changes all along */
@@ -661,7 +675,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
     HP(0x40) = 0x09f00000UL;
     HP(0x44) = 0xffffffffUL;
     HP(0x64) = ROW - 2;
-    for (c = l->lo; todo; c++, todo >>= 1) if (todo & 1) {
+    for (c = lo0; todo; c++, todo >>= 1) if (todo & 1 && c >= l->lo && c <= l->hi) {
       const u8 *a = l->ram + (k << 5 | (c & 31));
       u16 code = a[0] | (a[512] & 3) << 8, h = (code ^ k << 6) & 1023, off = base + c * 2;
       if (from < 0) from = c;
@@ -676,7 +690,7 @@ static void update_layer(layer *l, u16 sx, u16 sy, u16 redraw) {
         if (l->bg) bg_drawn = 1; else fg_drawn = 1;
       } else draw_cell(l, k << 5 | (c & 31), c);
     }
-    if (!l->bg && fade_in != HIDDEN && !unseen) {
+    if (from >= 0 && !l->bg && fade_in != HIDDEN && !unseen) {
       rect r;
       r.off = wrap(MULU(k, 16 * LINE) + from * 2); r.words = to + 1 - from; r.rows = 48;
       copy_clean(&r, 1, l->buf[back]);
@@ -913,6 +927,7 @@ static u8 *bob_ptr[NBOB];
 
 #define NHARD 64                 /* the same for hardware sprites */
 static u32 hard_key[NHARD];
+static u32 *hard_pairs, hard_blank[8]; /* two pixels at once in the pens as they are, and a tile of nothing */
 static u32 *hard_ptr[NHARD];
 
 static u8 *strip[28];            /* a row of text as one bob, or 0: see draw_strips */
@@ -1020,22 +1035,25 @@ static RARE const u32 *text_pairs(u16 colour) {
 
 /* size: 0-3 for 8 to 64 pixels. Rows of data, planes interleaved, then the mask in the same
  * form; box is the part that isn't empty. Returns the entry's number */
-typedef struct { u8 y, h, x, w; } box; /* lines, and words */
+typedef struct { u8 y, h, x, w; } box; /* lines, and words; w's high four bits: empty pixels at the right of its last word */
 static box bob_box[NBOB + 1];
 
 static RARE void measure(const u8 *mask, u16 size, u16 bpr, box *r) {
-  u16 lines = 8 << size, first = lines, last = 0, y, x, used = 0, row = MULU(bpr >> 1, 3);
-  const u16 *m = (const u16 *)mask;
-  for (y = 0; y < lines; y++) {
-    u16 any = 0;
-    for (x = 0; x < bpr >> 1; x++) if (m[x]) { any = 1; used |= 1 << x; }
-    if (any) { if (first == lines) first = y; last = y; }
-    m += row;
+  u16 lines = 8 << size, first = lines, last = 0, y, x, step = MULU(bpr, 3), col[4];
+  u32 a = 0, b = 0;                     /* all its lines in one: the left 32 pixels, and the rest */
+  for (y = 0; y < lines; y++, mask += step) {
+    u32 v, w = 0;
+    if (bpr == 2) v = (u32)*(const u16 *)mask << 16;
+    else { v = *(const u32 *)mask; if (bpr == 8) w = ((const u32 *)mask)[1]; }
+    if (v | w) { if (first == lines) first = y; last = y; a |= v; b |= w; }
   }
-  if (!used) { r->h = 0; return; }
-  for (x = 0; !(used >> x & 1); x++) ;
-  for (y = x; used >> y; y++) ;
-  r->x = x; r->w = y - x; r->y = first; r->h = last + 1 - first;
+  if (!(a | b)) { r->h = 0; return; }
+  col[0] = a >> 16; col[1] = a; col[2] = b >> 16; col[3] = b;
+  for (x = 0; !col[x]; x++) ;
+  for (y = 3; !col[y]; y--) ;
+  r->x = x; r->w = y + 1 - x; r->y = first; r->h = last + 1 - first;
+  for (x = col[y], y = 0; !(x & 1); x >>= 1) y++;
+  r->w |= y << 4;
 }
 
 static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
@@ -1052,11 +1070,14 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
       bob_ptr[h] = d;
       if (!size) for (y = 0; y < half; y++) ((u16 *)d)[y] = 0;
       if (kind == K_SPR) {
-        const u32 *t = spr_pairs(colour);
-        for (y = 0; y < tiles; y++)
-          for (x = 0; x < tiles; x++)
-            convert(tile8(kind, (code + part(flip & 1 ? tiles - 1 - x : x, flip & 2 ? tiles - 1 - y : y)) & 4095),
-                    t, d + MULU(y, row) + x, bpr, half, flip | 4);
+        const u8 *src[64], **p = src;   /* its tiles as convert_bob() takes them */
+        for (x = 0; x < tiles; x += 2)
+          for (y = 0; y < tiles; y++) {
+            k = flip & 1 ? tiles - 1 - x : x;
+            *p++ = tile8(kind, (code + part(k, y)) & 4095);
+            *p++ = size ? tile8(kind, (code + part(k ^ 1, y)) & 4095) : (const u8 *)hard_blank;
+          }
+        convert_bob(src, spr_pairs(colour), d, bpr, half, flip, tiles);
       } else {
         const u32 *t = colours(kind, colour);
         const u8 *s = tile8(kind, code);
@@ -1079,8 +1100,9 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
 }
 
 /* draws an image, 1 << sh bytes wide and with the mask half bytes further on, with its corner
- * at arcade screen position (x, y) */
-static NOINLINE void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 h, s16 x, s16 y) {
+ * at arcade screen position (x, y). The last word's right `spare` pixels are empty in every line: shifted by no
+ * more than that, nothing leaves the word, and the blit needs no word after it */
+static NOINLINE void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 h, s16 x, s16 y, u16 spare) {
   HW;
   u16 bpr = 1 << sh, rows, off, shift, lwm = 0xffff, n;
   s16 c, first = (s16)(fg.x >> 4) - 1, top = FIRST + curtain, bottom = y + h;
@@ -1093,7 +1115,7 @@ static NOINLINE void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 
   x += (u16)fg.x & 15;
   c = first + 1 + (x >> 4);
   shift = x << 12;
-  if (shift) { words++; lwm = 0; }
+  if ((x & 15) > spare) { words++; lwm = 0; }
   if (c < first) { n = first - c; src += n * 2; words -= n; c = first; }
   /* the last word is out of sight, but what is shifted out of it would come in at the left */
   if (c + (s16)words > first + 19) { words = first + 19 - c; lwm = 0; }
@@ -1131,7 +1153,7 @@ static NOINLINE void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 
 static RARE void draw_bob(u16 which, u16 size, s16 x, s16 y) {
   const box *z = &bob_box[which];
   u16 sh = size ? size : 1;
-  if (z->h) draw_image(bob_ptr[which], sh, (u16)(24 << size) << sh, z->w, z->h, x + (z->x << 4), y + z->y);
+  if (z->h) draw_image(bob_ptr[which], sh, (u16)(24 << size) << sh, z->w & 15, z->h, x + (z->x << 4), y + z->y, z->w >> 4);
 }
 
 /* ---- the sprites ---- */
@@ -1143,8 +1165,9 @@ static u16 pairs;
 /* converted strips, 16 pixels wide: both sprites' lines after each other */
 static const u32 *hard_strip(u16 code, u16 size, u16 flip, u16 strip) {
   u32 key = 0x80000000UL | (u32)size << 20 | strip << 15 | flip << 13 | code;
-  u16 h0 = (code ^ code >> 6 ^ flip << 4 ^ strip << 5) & (NHARD - 1), h = h0, n, tiles = 1 << size, ty, k, lines = 8 << size;
-  u16 *a, *b;
+  u16 h0 = (code ^ code >> 6 ^ flip << 4 ^ strip << 5) & (NHARD - 1), h = h0, n, tiles = 1 << size, ty, lines = 8 << size;
+  const u8 *src[16], **p = src;
+  u16 *a;
   for (n = 0; hard_key[h] != key; n++) {
     if (!hard_key[h]) goto make;
     if (n > 20) { flush_bobs(); h = h0; break; }
@@ -1154,26 +1177,15 @@ static const u32 *hard_strip(u16 code, u16 size, u16 flip, u16 strip) {
 make:
   if (bob_pool + lines * 8 > (u8 *)BOB_POOL_END) { flush_bobs(); h = h0; }
   a = (u16 *)bob_pool;
-  b = a + lines * 2;
   bob_pool += lines * 8;
   hard_key[h] = key;
   hard_ptr[h] = (u32 *)a;
   for (ty = 0; ty < tiles; ty++) {
     u16 tx = strip * 2, ry = flip & 2 ? tiles - 1 - ty : ty;
-    const u8 *l = tile8(K_SPR, (code + part(flip & 1 ? tiles - 1 - tx : tx, ry)) & 4095);
-    const u8 *r = size ? tile8(K_SPR, (code + part(flip & 1 ? tiles - 2 - tx : tx + 1, ry)) & 4095) : 0;
-    s16 step = 4;
-    if (flip & 2) { l += 28; if (r) r += 28; step = -4; }
-    for (k = 0; k < 8; k++) {
-      u32 p = flip & 1 ? eight_flipped(l, pen_tab) : eight(l, pen_tab), q = 0;
-      if (r) { q = flip & 1 ? eight_flipped(r, pen_tab) : eight(r, pen_tab); r += step; }
-      l += step;
-      *a++ = (p >> 16 & 0xff00) | q >> 24;
-      *a++ = (p >> 8 & 0xff00) | (q >> 16 & 255);
-      *b++ = (p & 0xff00) | (q >> 8 & 255);
-      *b++ = (p << 8 & 0xff00) | (q & 255);
-    }
+    *p++ = tile8(K_SPR, (code + part(flip & 1 ? tiles - 1 - tx : tx, ry)) & 4095);
+    *p++ = size ? tile8(K_SPR, (code + part(flip & 1 ? tiles - 2 - tx : tx + 1, ry)) & 4095) : (const u8 *)hard_blank;
   }
+  convert_strip(src, hard_pairs, a, tiles, flip);
   return hard_ptr[h];
 }
 
@@ -1460,13 +1472,13 @@ static void draw_strips(void) {
     strip_new[r] = 0;
     for (c = 0; todo; c++, todo >>= 1) if (todo & 1) {
       u16 i = r << 5 | c;
-      if (cells >> c & 1) convert(tile8(K_TEXT, TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8), text_pairs(TEXT_RAM[i + 0x400] >> 4), m + c, 32, STRIP, 0);
+      if (cells >> c & 1) convert(tile8(K_TEXT, TEXT_RAM[i] | (TEXT_RAM[i + 0x400] & 3) << 8), text_pairs(TEXT_RAM[i + 0x400] >> 4), m + c, 32, STRIP);
       else { u8 *q = m + c; for (k = 2 * STRIP / 32; k; k--, q += 32) *q = 0; }
     }
     for (c = 0; cells; c++, cells >>= 2) if (cells & 3) {
       u16 n = 0;                        /* words up to a gap of two */
       do { n++; cells >>= 2; } while (cells & 15);
-      draw_image(m + c * 2, 5, STRIP, n, 8, c << 4, r << 3);
+      draw_image(m + c * 2, 5, STRIP, n, 8, c << 4, r << 3, 0);
       c += n;
     }
   }
@@ -1487,7 +1499,7 @@ static SMALL u16 put_char(u16 i) {
   if (CHAR_BLANK(code) || text_hides)
     for (k = 24; k; k--, d += ROW, s += ROW) *d = *s;
   else {
-    convert(tile8(K_TEXT, code), text_pairs(TEXT_RAM[i + 0x400] >> 4), cell, 1, 24, 0);
+    convert(tile8(K_TEXT, code), text_pairs(TEXT_RAM[i + 0x400] >> 4), cell, 1, 24);
     for (k = 24; k; k--, d += ROW, s += ROW) *d = *c++ | (*s & ~*m++);
   }
   return 1;
@@ -2142,6 +2154,8 @@ SMALL int main(void) {
   if (text_end + 1024 <= (u8 *)BANKED) text_pair[1] = (u32 *)text_end;
   else { text_pair[1] = (u32 *)m; m += 1024; }
   for (i = 2; i < NSPR; i++) { spr_pair[i] = (u32 *)m; m += 2048; }
+  hard_pairs = (u32 *)m; m += 1024;
+  all_pairs(hard_pairs, pen_tab);
 #ifdef BENCH
   bench_kept = bench_at = (u16 *)m; m += BENCH_KEEP * 22;
 #endif

@@ -4,7 +4,7 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_convert_bob,_convert_strip,_sprite_list,_copy_longs,_blit_sprites,_eight
 	xdef	read_r,sound_out
 	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
 	ifnd	BENCH
@@ -216,8 +216,9 @@ _blit_sprites:
 	move.l	(a0,d0.w),d6			; its box: line, lines, word, words
 	move.l	4(a5),a0
 	move.l	(a0,d0.w),a1
-	moveq	#0,d2
-	move.b	d6,d2
+	move.w	d6,a3				; the empty pixels at its right: the high four bits
+	moveq	#15,d2
+	and.b	d6,d2
 	lsr.w	#8,d6
 	lsl.w	#4,d6
 	moveq	#0,d4
@@ -283,8 +284,13 @@ _blit_sprites:
 	moveq	#-1,d6				; the masks
 	and.w	#15,d4
 	beq.s	.even
-	addq.w	#1,d2
-	clr.w	d6
+	move.w	a3,d6				; shifted by no more than is empty at the right, it stays in its words
+	lsr.b	#4,d6
+	cmp.b	d4,d6
+	scs	d6
+	ext.w	d6
+	sub.w	d6,d2				; or else a word more, of which the mask shows nothing
+	not.w	d6
 	ror.w	#4,d4
 .even:	add.w	d0,d0				; the rectangle to clean later
 	move.w	d0,a3
@@ -377,57 +383,66 @@ _sprite_list:
 	move.l	(sp)+,d2
 	rts
 
-; void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip): see hw.h
+; the 8 pixels at (\2)+ to the bytes of \1, a plane each
+left	macro
+	moveq	#0,d0
+	move.b	(\2)+,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	move.l	(a1,d0.w),\1
+	rept	3
+	moveq	#0,d0
+	move.b	(\2)+,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,\1
+	or.l	(a1,d0.w),\1
+	endr
+	endm
+; the same, mirrored
+right	macro
+	moveq	#0,d0
+	move.b	3(\2),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	move.l	(a1,d0.w),\1
+	moveq	#0,d0
+	move.b	2(\2),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,\1
+	or.l	(a1,d0.w),\1
+	moveq	#0,d0
+	move.b	1(\2),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,\1
+	or.l	(a1,d0.w),\1
+	moveq	#0,d0
+	move.b	(\2),d0
+	ror.b	#4,d0
+	add.w	d0,d0
+	add.w	d0,d0
+	lsl.l	#2,\1
+	or.l	(a1,d0.w),\1
+	addq.l	#4,\2
+	endm
+; void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask): see hw.h
 _convert:
 	movem.l	d2-d7/a2-a3,-(sp)
 	movem.l	36(sp),a0-a2
 	move.l	48(sp),d4			; a line of a plane
 	move.l	52(sp),d3
 	lea	(a2,d3.l),a3
-	move.l	56(sp),d2
 	move.w	d4,d5
 	add.w	d5,d5
 	move.w	d5,d6
 	add.w	d4,d6
 	moveq	#7,d7
-	moveq	#0,d3				; from the end of a line to the next one
-	btst	#1,d2
-	beq.s	.down
-	lea	28(a0),a0
-	moveq	#-8,d3
-.down:	move.w	d2,d0
-	moveq	#0,d2				; flip bit 2: alternate t (even y) and t + 1024 (odd y)
-	btst	#2,d0
-	beq.s	.nodith
-	move.w	#1024,d2
-.nodith:
-	btst	#0,d0
-	bne	.mirrored
-.line:
-	moveq	#0,d0
-	move.b	(a0)+,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	move.l	(a1,d0.w),d1
-	moveq	#0,d0
-	move.b	(a0)+,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	lsl.l	#2,d1
-	or.l	(a1,d0.w),d1
-	moveq	#0,d0
-	move.b	(a0)+,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	lsl.l	#2,d1
-	or.l	(a1,d0.w),d1
-	moveq	#0,d0
-	move.b	(a0)+,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	lsl.l	#2,d1
-	or.l	(a1,d0.w),d1
-	add.w	d3,a0
+.line:	left	d1,a0
 	move.b	d1,(a3)
 	move.b	d1,(a3,d4.w)
 	move.b	d1,(a3,d5.w)
@@ -439,59 +454,130 @@ _convert:
 	lsr.w	#8,d1
 	move.b	d1,(a2)
 	add.w	d6,a2
-	add.w	d2,a1
-	neg.w	d2
 	dbra	d7,.line
 	movem.l	(sp)+,d2-d7/a2-a3
 	rts
 
-.mirrored:
-	addq.l	#4,a0
-	addq.w	#8,d3
-.mline:
-	moveq	#0,d0
-	move.b	-(a0),d0
-	ror.b	#4,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	move.l	(a1,d0.w),d1
-	moveq	#0,d0
-	move.b	-(a0),d0
-	ror.b	#4,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	lsl.l	#2,d1
-	or.l	(a1,d0.w),d1
-	moveq	#0,d0
-	move.b	-(a0),d0
-	ror.b	#4,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	lsl.l	#2,d1
-	or.l	(a1,d0.w),d1
-	moveq	#0,d0
-	move.b	-(a0),d0
-	ror.b	#4,d0
-	add.w	d0,d0
-	add.w	d0,d0
-	lsl.l	#2,d1
-	or.l	(a1,d0.w),d1
-	add.w	d3,a0
-	move.b	d1,(a3)
-	move.b	d1,(a3,d4.w)
-	move.b	d1,(a3,d5.w)
-	add.w	d6,a3
-	lsr.w	#8,d1
-	move.b	d1,(a2,d5.w)
-	swap	d1
-	move.b	d1,(a2,d4.w)
-	lsr.w	#8,d1
-	move.b	d1,(a2)
-	add.w	d6,a2
-	add.w	d2,a1
+; the 8 pixels at (a0)+ to the bytes of d1, a plane each, and those at (a4)+ to d7: left pixel first, or last
+pair:	left	d1,a0
+	left	d7,a4
+	rts
+mirror:	right	d1,a0
+	right	d7,a4
+	rts
+
+; void convert_bob(const u8 **src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip, u32 tiles): see hw.h
+; Sixteen pixels at a time, a column of them from the first line to the last: a word for each plane and three of
+; the mask, where convert writes twelve bytes, and no call for each tile.
+_convert_bob:
+	movem.l	d2-d7/a2-a6,-(sp)
+	move.l	48(sp),a5
+	move.l	52(sp),a1
+	move.l	56(sp),a2
+	move.l	60(sp),d4			; a line of a plane
+	move.l	64(sp),d0
+	move.l	68(sp),d1
+	move.l	72(sp),d3
+	lea	pair(pc),a6
+	btst	#0,d1
+	beq.s	.way
+	lea	mirror(pc),a6
+.way:	lea	-16(sp),sp			; 0: for movep, 8: from the end of a column to the next, 12: columns, 14: tiles less one
+	move.w	d3,14(sp)
+	subq.w	#1,14(sp)
+	move.w	d4,d5
+	add.w	d5,d5
+	move.w	d5,d6
+	add.w	d4,d6				; a line of all three
+	move.w	#1024,d2
+	lsl.w	#3,d3				; lines
+	btst	#1,d1
+	beq.s	.down
+	move.w	d3,d7				; from the last line up, and that one is odd
+	subq.w	#1,d7
+	mulu	d6,d7
+	add.l	d7,a2
+	neg.w	d6
+	lea	1024(a1),a1
 	neg.w	d2
-	dbra	d7,.mline
-	movem.l	(sp)+,d2-d7/a2-a3
+.down:	lea	(a2,d0.l),a3
+	muls	d6,d3
+	neg.l	d3
+	addq.l	#2,d3
+	move.l	d3,8(sp)
+	move.w	d4,d0
+	lsr.w	#1,d0
+	move.w	d0,12(sp)
+.column:
+	move.w	14(sp),d3
+	swap	d3				; the tiles to go, and in the low word the lines
+.tile:	move.l	(a5)+,a0
+	move.l	(a5)+,a4
+	move.w	#7,d3
+.line:	jsr	(a6)
+	movep.l	d1,0(sp)			; the bytes of both next to each other
+	movep.l	d7,1(sp)
+	move.w	(sp),(a2)
+	move.w	2(sp),(a2,d4.w)
+	move.w	4(sp),(a2,d5.w)
+	move.w	6(sp),d0
+	move.w	d0,(a3)
+	move.w	d0,(a3,d4.w)
+	move.w	d0,(a3,d5.w)
+	add.w	d6,a2
+	add.w	d6,a3
+	add.w	d2,a1				; the other line of the mixes
+	neg.w	d2
+	dbra	d3,.line
+	sub.l	#$10000,d3
+	bcc.s	.tile
+	add.l	8(sp),a2
+	add.l	8(sp),a3
+	subq.w	#1,12(sp)
+	bne.s	.column
+	lea	16(sp),sp
+	movem.l	(sp)+,d2-d7/a2-a6
+	rts
+
+; void convert_strip(const u8 **src, const u32 *t, u16 *dst, u32 tiles, u32 flip): see hw.h
+_convert_strip:
+	movem.l	d2-d4/d7/a2-a6,-(sp)
+	move.l	40(sp),a5
+	move.l	44(sp),a1
+	move.l	48(sp),a2
+	move.l	52(sp),d2
+	move.l	56(sp),d1
+	subq.l	#8,sp				; for movep
+	move.w	d2,d0
+	lsl.w	#5,d0
+	lea	(a2,d0.w),a3			; planes 2 and 3
+	lea	pair(pc),a6
+	btst	#0,d1
+	beq.s	.way
+	lea	mirror(pc),a6
+.way:	moveq	#0,d3
+	btst	#1,d1
+	beq.s	.tile
+	moveq	#-8,d3				; from a line to the one before it
+.tile:	move.l	(a5)+,a0
+	move.l	(a5)+,a4
+	tst.w	d3
+	beq.s	.top
+	lea	28(a0),a0
+	lea	28(a4),a4
+.top:	moveq	#7,d4
+.line:	jsr	(a6)
+	add.w	d3,a0
+	add.w	d3,a4
+	movep.l	d1,0(sp)
+	movep.l	d7,1(sp)
+	move.l	(sp),(a2)+
+	move.l	4(sp),(a3)+
+	dbra	d4,.line
+	subq.w	#1,d2
+	bne.s	.tile
+	addq.l	#8,sp
+	movem.l	(sp)+,d2-d4/d7/a2-a6
 	rts
 
 	section	vars,bss
