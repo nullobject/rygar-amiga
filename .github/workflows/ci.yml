@@ -82,7 +82,9 @@ jobs:
       - name: Verify toolchain
         if: steps.secrets.outputs.has_roms == 'true'
         run: |
-          TOOLBIN="$HOME/.local/opt/m68k-amigaos-gcc/bin"
+          SDK="$HOME/.local/opt/m68k-amigaos-gcc"
+          TOOLBIN="$SDK/bin"
+          sed -i "s|/home/runner/m68k-amigaos-gcc-16.2|$SDK|g" "$TOOLBIN/kick13.config" "$TOOLBIN/vc.config"
           echo "$TOOLBIN" >> "$GITHUB_PATH"
           "$TOOLBIN/m68k-amigaos-gcc" --version
           "$TOOLBIN/vasmm68k_mot" -h 2>&1 | sed -n '1,3p' || true
