@@ -58,7 +58,7 @@ static u8 whole[2];              /* a screen bitmap has to be made from the clea
 #define SET (7 + 16 * 7 + 16 * 8)
 static const u16 *pens_bob, *pens_fg, *pens_bg; /* this round's: 7, 16 x 7 and 16 x 8 */
 static u16 pens[SET];
-extern const u16 set_bob[], rows[], hud_pens[]; extern const u8 set_rows[]; /* see tools/packpal.py */
+extern const u16 set_bob[], fg_last[], rows[], hud_pens[]; extern const u8 set_rows[]; /* see tools/packpal.py */
 #define HUD_PENS hud_pens
 /* far: beyond what a4 reaches, see link.ld */
 __far static u32 tab[3][16][16];     /* per kind (TEXT/HUD/HUDSPR) and colour: pixel -> plane bits, a byte each */
@@ -1920,10 +1920,15 @@ static SMALL void change_set(s16 n) {
   pens_fg = pens + 7;
   pens_bg = pens_fg + 16 * 7;
   for (i = 0; i < 7; i++) *p++ = *q++;
-  for (i = n * 32; i; i--) if (*row++ & 0x80) own += 7;
-  for (k = 0; k < 32; k++) {
+  for (i = n * 16; i; i--) if (*row++ & 0x80) own += 7;
+  q = fg_last + n * 16;                 /* the foreground's rows differ in their last pen alone */
+  for (k = 0; k < 16; k++) {
+    for (i = 0; i < 6; i++) *p++ = pens[i];
+    *p++ = *q++;
+  }
+  for (k = 0; k < 16; k++) {
     q = own + MULU(*row++ & 0x7f, 7);
-    if (k > 15) *p++ = 0;
+    *p++ = 0;
     for (i = 0; i < 7; i++) *p++ = *q++;
   }
   for (i = 0; i < 16; i++) tab_ok[K_TEXT][i] = 0;

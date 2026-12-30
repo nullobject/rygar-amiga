@@ -53,7 +53,9 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
                                     # their own show as stripes: all 7 pens stay steady
 SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
 TOP, BOT = 24, 208                  # the lines between the HUD's
-SKY = {0: ('day', 96)}              # rounds whose sky is graded: how, and over how many lines from the top
+# rounds whose sky is graded: how, and over how many lines from the top
+SKY = {0: ('day', 96), 1: ('day', 112), 2: ('day', 64), 5: ('day', 112), 6: ('day', 112), 9: ('night', 128), 12: ('day', 96),
+       13: ('day', 160), 14: ('day', 96), 17: ('day', 80), 18: ('night', 112), 24: ('night', 64), 25: ('night', 64)}
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
 
 
@@ -63,11 +65,13 @@ def sky_rows(r, sky, sy):
     oscar-amiga's title), and the row after it starts with that in the same pen: so the pens take turns"""
     how, n = SKY[r]
     s = np.array(sky, float)
-    top, low = {'day': (s * [.45, .45, .85], s + ([13, 14, 15] - s) * .55)}[how]
-    first = (40 + sy) & 255             # the map's line at the playfield's top
-    t = np.clip((np.arange(17) * 16 - first) / n, 0, 1)[:, None]
-    c = np.clip(np.round(top + (low - top) * t ** 1.6), 0, 15).astype(int)
-    return [(c[k], c[k + 1]) if k % 2 == 0 else (c[k + 1], c[k]) for k in range(16)]
+    top, low = {'day': (s * [.45, .45, .85], s + ([13, 14, 15] - s) * .55), 'night': (s * [.1, .1, .4], s + ([6, 5, 12] - s) * .6)}[how]
+    def at(y): return np.clip(np.round(top + (low - top) * min(max(y / n, 0), 1) ** 1.6), 0, 15).astype(int)
+    out = []
+    for k in range(16):
+        y = (k * 16 - 40 - sy + 16) % 256 - 16      # the row's first line, from the playfield's top: the top one starts above it
+        out.append((at(y), at(y + 16))[::1 if k % 2 == 0 else -1])
+    return out
 
 
 def sky_line(pens, line, xs):

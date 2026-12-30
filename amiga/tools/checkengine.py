@@ -233,7 +233,7 @@ def check_palettes_roundtrip():
     with open(BUILD + '/palettes.bin', 'rb') as f: b = f.read()
     with open(BUILD + '/palettes.c') as f: t = f.read()
     arr = lambda name: [int(x) for x in re.search(r'\b%s\[\] = \{(.*?)\};' % name, t, re.S)[1].split(',')]
-    set_bob, set_rows, rows, hud_pens = arr('set_bob'), arr('set_rows'), arr('rows'), arr('hud_pens')
+    set_bob, fg_last, set_rows, rows, hud_pens = arr('set_bob'), arr('fg_last'), arr('set_rows'), arr('rows'), arr('hud_pens')
     w = [b[i] << 8 | b[i + 1] for i in range(0, len(b), 2)]
     SETS, SET = 30, 7 + 16 * 7 + 16 * 8
     assert hud_pens == w[SETS * SET:][:16], 'hud_pens mismatch'
@@ -245,13 +245,15 @@ def check_palettes_roundtrip():
         assert set_bob[n * 7:(n + 1) * 7] == orig[:7], f'set {n} bob pens mismatch'
         if n not in walls:
             assert orig[6] == orig[0], f'set {n} scenery-only slot must duplicate pen 0'
-        own = sum(1 for x in set_rows[:n * 32] if x & 0x80) * 7
-        for k in range(32):
-            idx = set_rows[n * 32 + k] & 0x7f
+        own = sum(1 for x in set_rows[:n * 16] if x & 0x80) * 7
+        for k in range(16):                 # the foreground: the usual pens but for the last, as change_set() has it
+            assert orig[7 + k * 7:7 + (k + 1) * 7] == orig[:6] + [fg_last[n * 16 + k]], f'set {n} foreground row {k} mismatch'
+        for k in range(16):
+            idx = set_rows[n * 16 + k] & 0x7f
             unpacked = rows[own + idx * 7:own + idx * 7 + 7]
-            want = orig[7 + k * 7:7 + (k + 1) * 7] if k < 16 else orig[7 + 16 * 7 + (k - 16) * 8 + 1:7 + 16 * 7 + (k - 15) * 8]
+            want = orig[7 + 16 * 7 + k * 8 + 1:7 + 16 * 7 + (k + 1) * 8]
             err = sum(abs((x >> sh & 15) - (y >> sh & 15)) for x, y in zip(unpacked, want) for sh in (0, 4, 8))
-            assert err <= (0 if n in skies and k > 15 else 1), f'set {n} row {k} packpal round-trip drift {err}'
+            assert err <= (0 if n in skies else 1), f'set {n} background row {k} packpal round-trip drift {err}'
     print('palettes: 30 sets pack/unpack round-trip and pen-0 invariants valid')
 
 
