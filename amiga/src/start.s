@@ -4,7 +4,7 @@
 STACK	equ	$fe000			; the engine's, and below it the game's main thread
 GSTACK	equ	$ff000
 
-	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight,_eight_dither
+	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_sprite_list,_copy_longs,_blit_sprites,_eight
 	xdef	read_r,sound_out
 	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
 	ifnd	BENCH
@@ -131,33 +131,6 @@ _eight:	move.l	a2,-(sp)
 	two	or
 	add.l	d0,d0
 	two	or
-	move.l	(sp)+,a2
-	rts
-
-; u32 eight_dither(a0 const u8 *s, a1 const u32 *t): t[0..15] even X, t[16..31] odd X
-two_d	macro
-	moveq	#0,d1
-	move.b	(a0)+,d1
-	add.w	d1,d1
-	add.w	d1,d1
-	move.w	d1,a2
-	lsr.w	#4,d1
-	and.w	#$3c,d1
-	\1.l	(a1,d1.w),d0
-	add.l	d0,d0
-	move.w	a2,d1
-	and.w	#$3c,d1
-	or.l	64(a1,d1.w),d0
-	endm
-_eight_dither:
-	move.l	a2,-(sp)
-	two_d	move
-	add.l	d0,d0
-	two_d	or
-	add.l	d0,d0
-	two_d	or
-	add.l	d0,d0
-	two_d	or
 	move.l	(sp)+,a2
 	rts
 
@@ -422,13 +395,7 @@ _convert:
 	beq.s	.down
 	lea	28(a0),a0
 	moveq	#-8,d3
-.down:	move.w	d2,d0
-	moveq	#0,d2				; flip bit 2: alternate t (even y) and t + 1024 (odd y)
-	btst	#2,d0
-	beq.s	.nodith
-	move.w	#1024,d2
-.nodith:
-	btst	#0,d0
+.down:	btst	#0,d2
 	bne	.mirrored
 .line:
 	moveq	#0,d0
@@ -466,8 +433,6 @@ _convert:
 	lsr.w	#8,d1
 	move.b	d1,(a2)
 	add.w	d6,a2
-	add.w	d2,a1
-	neg.w	d2
 	dbra	d7,.line
 	movem.l	(sp)+,d2-d7/a2-a3
 	rts
@@ -515,8 +480,6 @@ _convert:
 	lsr.w	#8,d1
 	move.b	d1,(a2)
 	add.w	d6,a2
-	add.w	d2,a1
-	neg.w	d2
 	dbra	d7,.mline
 	movem.l	(sp)+,d2-d7/a2-a3
 	rts

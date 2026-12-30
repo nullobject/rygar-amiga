@@ -6,8 +6,8 @@ usage: atlas.py <romdir> <palettes.bin> <outdir> [rounds...]
 Reads build/palettes.bin and out/samples/*.pkl and writes PNG atlases into
 <outdir> (typically ../out/atlas, which is gitignored):
   - atlas-sprites-r<NN>.png : 2x side-by-side (LEFT = ARCADE | RIGHT = AMIGA)
-                              player (hardware sprites), enemies/bosses (2x2
-                              dithered bobs), and shots/pickups/effects with
+                              player (hardware sprites), enemies/bosses
+                              (bobs), and shots/pickups/effects with
                               mean RGB error (/255) and palette swatches.
   - atlas-tiles-r<NN>.png   : 16-row Copper palette table (FG 7 pens | BG 8 pens)
                               plus 2x side-by-side unique FG and BG tiles for
@@ -98,23 +98,12 @@ def render_frame(e, st, set_idx, sets, clean=False):
         o[y] = back[brow[y]][P.dist(pal[bg[y]], back[brow[y]]).argmin(1)]
         c = front[(y + 16 + sy) >> 4 & 15]
         m = f[y]
-        if m.any():
-            xs = np.nonzero(m)[0]
-            o[y][m] = P.dither_fg_row(a[y][m], c, y + sy, xs + sx)
+        if m.any(): o[y][m] = P.flat_row(full[y][m], pal, c, False)
         m = t[y]
         if m.any():
             o[y][m] = c[P.dist(a[y][m], usual).argmin(1)]
         m = b[y]
-        if m.any():
-            xs = np.nonzero(m)[0]
-            fi = full[y, xs]
-            pens = np.empty(len(xs), int)
-            for sp in np.unique(fi >> 4):
-                pa, pb = P.dither_bob_pal(pal[sp * 16:sp * 16 + 16], usual)
-                sm = (fi >> 4) == sp
-                ci = fi[sm] & 15
-                pens[sm] = np.where(((xs[sm] ^ y) & 1) == 1, pb[ci], pa[ci])
-            o[y][m] = c[pens]
+        if m.any(): o[y][m] = P.flat_row(full[y][m], pal, usual, True)
     pl = (full != e.indices(14)) & (full < 16)
     o[pl] = a[pl]
     return a[P.TOP:P.BOT], o[P.TOP:P.BOT]
@@ -157,13 +146,9 @@ def render_bob_pair(pix, spal, usual, is_player=False):
     if is_player:
         ami[sm] = (arc_px * 17).astype(np.uint8)
         return arc, ami, 0.0
-    pa, pb = P.dither_bob_pal(spal, usual)
-    yy, xx = np.indices(sub.shape)
-    chk = (((xx + x0) ^ (yy + y0)) & 1) == 1
-    ami_px = np.where(chk[sm, None], usual[pb[sub]][sm], usual[pa[sub]][sm])
+    ami_px = usual[P.flat_pens(spal, usual, True)[sub[sm]]]
     ami[sm] = (ami_px * 17).astype(np.uint8)
-    ami_eff = 0.5 * (usual[pa[sub[sm]]] + usual[pb[sub[sm]]])
-    err = float(np.abs((arc_px - ami_eff) * 17.0).mean())
+    err = float(np.abs((arc_px - ami_px) * 17.0).mean())
     return arc, ami, err
 
 
@@ -275,7 +260,7 @@ def make_round_sprites(e, r, sets, out_path):
     if enemy_cards:
         secs.append(render_card_section(
             enemy_cards, page_w // 6, 98, 6,
-            f'ENEMIES & BOSSES  ({len(enemy_cards)} sprites, 2x2 DITHERED BOBS, LEFT = ARCADE  |  RIGHT = AMIGA)',
+            f'ENEMIES & BOSSES  ({len(enemy_cards)} sprites, BOBS, LEFT = ARCADE  |  RIGHT = AMIGA)',
         ))
     if small_cards:
         secs.append(render_card_section(
@@ -348,8 +333,7 @@ def make_round_tiles(e, r, sets, out_path):
         arc_px = tpal[t[m]]
         arc[m] = (arc_px * 17).astype(np.uint8)
         c = front[row]
-        yy, xx = np.nonzero(m)
-        ami_px = P.dither_fg_row(arc_px, c, yy, xx)
+        ami_px = c[P.flat_pens(tpal, c, False)[t[m]]]
         ami[m] = (ami_px * 17).astype(np.uint8)
         err = float(np.abs((arc_px - ami_px) * 17.0).mean())
         fg_cards.append((f'#{code:03x} P{p:X} {err:.0f}', arc, ami, err))
@@ -396,7 +380,7 @@ def make_round_tiles(e, r, sets, out_path):
     if fg_cards:
         secs.append(render_card_section(
             fg_cards, page_w // 12, 46, 12,
-            f'FOREGROUND TILES ({len(fg_cards)} unique, 2x, LEFT = ARCADE  |  RIGHT = AMIGA 2x2 DITHER)',
+            f'FOREGROUND TILES ({len(fg_cards)} unique, 2x, LEFT = ARCADE  |  RIGHT = AMIGA)',
         ))
     if bg_cards:
         secs.append(render_card_section(
@@ -458,14 +442,14 @@ def make_enemies_global(e, sets, out_path):
                 if npx < 40:
                     continue
                 spal = pal[p * 16:p * 16 + 16]
-                pa, pb = P.dither_bob_pal(spal, usual)
+                own = P.flat_pens(spal, usual, True)
                 arc = spal[pix[m]]
-                ami_eff = 0.5 * (usual[pa[pix[m]]] + usual[pb[pix[m]]])
+                ami_px = usual[own[pix[m]]]
                 st_p = stats[p]
                 st_p[0] += npx
-                st_p[1] += float(np.abs((arc - ami_eff) * 17.0).mean(1).sum())
+                st_p[1] += float(np.abs((arc - ami_px) * 17.0).mean(1).sum())
                 st_p[2] += float((arc.max(1) - arc.min(1)).sum())
-                st_p[3] += float((ami_eff.max(1) - ami_eff.min(1)).sum())
+                st_p[3] += float((ami_px.max(1) - ami_px.min(1)).sum())
                 if sz >= 1:
                     key = (p, code >> 5, sz)
                     if key not in entries or npx > entries[key][0]:
