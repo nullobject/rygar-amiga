@@ -278,12 +278,11 @@ static const u32 *fg_colours(u16 row, u16 colour) {
 static u8 sunny;
 
 /* Rounds with a graded sky (tools/palettes.py's SKY): pens 6 and 7 are the sky's alone. A row starts in one and
- * ends in the other, mixed in a pattern 2 pixels wide and 4 lines high with more of the second every 4 lines, and
- * its colours make the row after it start in that pen: plane 0 of a tile's 16 lines of sky in an even row, the
- * other way in an odd one. The background scrolls 2 pixels at a time in these rounds, so the pattern stands still */
+ * ends in the other, mixed in a 4x4 pattern with more of the second every 4 lines, and its colours make the
+ * row after it start in that pen: plane 0 of a tile's 16 lines of sky in an even row, the other way in an odd one */
 extern const u32 sky_sets;
 static u8 sky;
-static const u16 sky_mix[16] = {0xaaaa, 0x0000, 0x0000, 0x0000, 0xaaaa, 0x5555, 0xaaaa, 0x0000, 0xffff, 0x5555, 0xaaaa, 0x5555, 0xffff, 0xffff, 0xffff, 0x5555};
+static const u16 sky_mix[16] = {0x8888, 0x0000, 0x2222, 0x0000, 0xaaaa, 0x4444, 0xaaaa, 0x1111, 0xeeee, 0x5555, 0xbbbb, 0x5555, 0xffff, 0xdddd, 0xffff, 0x7777};
 
 static u32 bg_pen(u16 row, u16 colour) {
   if (sky && colour == pal0[0x100]) return spread(6);
@@ -2064,7 +2063,7 @@ static void draw(void) {
   LAP();
   if (!first) {
     update_layer(&fg, (SCROLL[0] | SCROLL[1] << 8) + 48, SCROLL[2], redraw | (recolour & 1));
-    update_layer(&bg, ((SCROLL[3] | SCROLL[4] << 8) + 48) & ~sky, SCROLL[5], redraw | (recolour & 2));
+    update_layer(&bg, (SCROLL[3] | SCROLL[4] << 8) + 48, SCROLL[5], redraw | (recolour & 2));
     if (unseen) { unseen = 0; clean_buffers(); }
     recolour_some();
   }

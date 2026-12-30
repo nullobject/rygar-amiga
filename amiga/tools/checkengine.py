@@ -416,10 +416,7 @@ def check_bg_fill_blank(romdir):
     for x, y in ((40, 36), (120, 36), (220, 36), (80, 92), (168, 92), (232, 92)):
         got, sky = tuple(int(v) // 17 for v in img[y, x]), pens((y - 28 + 40) >> 4)
         assert got in sky, f'Stage 1 sky corrupted at ({x},{y}): got {got}, expected one of {sky}'
-    # and its pattern is 2 pixels wide, so that it stands still as the background scrolls 2 pixels at a time
-    for y in range(28, 42):                   # lines that nothing but sky is on
-        assert (img[y, 40:254] == img[y, 42:256]).all(), f"Stage 1 sky's pattern is not 2 pixels wide on line {y}"
-    print('bg fill_blank: Stage 1 sky after attract demo clean (the two pens of its row, in a pattern 2 pixels wide)')
+    print('bg fill_blank: Stage 1 sky after attract demo clean (the two pens of its row across c<40 and c>=40)')
 
 
 def main():
