@@ -703,6 +703,7 @@ def main():
             r, n_rows, ' '.join('#%x%x%x' % tuple(c) for c in usual[:6 if r not in WALLS and r not in (27, 29) else 7])), flush=True)
         if r in SKY:
             e.restore(S[len(S) // 2])
+            back = [x.copy() for x in back]         # rows alike are one array, and their skies differ
             for k, two in enumerate(sky_rows(r, layers(e, False)[0][256], int(e.scroll[5]))): back[k][6:] = two
             skies.append(r)
         out.append(np.vstack([usual, front.reshape(-1, 3)] + back))
