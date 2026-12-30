@@ -159,6 +159,10 @@ rapid taps and releases are never dropped.
   two pens 2×2 for a shade in between, but only pens that are close or of
   nearly one hue, so the pattern stays soft. Rygar and his shield are drawn with Amiga hardware
   sprites, and sun rounds composite the rising sun behind the background.
+- **Graded sky**: in the rounds listed in `SKY` in `palettes.py` (the 13 with open sky)
+  the background's last two pens are the sky's. Each 16-line band fades from one
+  to the other in a 4×4 pattern baked into the tiles, and the band below starts
+  where it ended, so the per-band colour loads alone make a gradient.
 - **4-channel Paula audio:** `audio.c` executes the arcade's own 9 music and 9
   effect tracks at 122 ticks/s, assigning the 4 loudest active channels to Paula
   with sound effects prioritised. Each YM3526 FM instrument is synthesised as

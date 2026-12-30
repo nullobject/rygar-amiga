@@ -233,23 +233,27 @@ def check_palettes_roundtrip():
     with open(BUILD + '/palettes.bin', 'rb') as f: b = f.read()
     with open(BUILD + '/palettes.c') as f: t = f.read()
     arr = lambda name: [int(x) for x in re.search(r'\b%s\[\] = \{(.*?)\};' % name, t, re.S)[1].split(',')]
-    set_bob, set_rows, rows, hud_pens = arr('set_bob'), arr('set_rows'), arr('rows'), arr('hud_pens')
+    set_bob, fg_last, set_rows, rows, hud_pens = arr('set_bob'), arr('fg_last'), arr('set_rows'), arr('rows'), arr('hud_pens')
     w = [b[i] << 8 | b[i + 1] for i in range(0, len(b), 2)]
     SETS, SET = 30, 7 + 16 * 7 + 16 * 8
-    assert hud_pens == w[SETS * SET:], 'hud_pens mismatch'
+    assert hud_pens == w[SETS * SET:][:16], 'hud_pens mismatch'
+    skies = w[SETS * SET + 16:-1]             # the sets with a graded sky: their background rows are exact
+    assert w[-1] == 0xffff and int(re.search(r'sky_sets = (\d+);', t)[1]) == sum(1 << n for n in skies), 'sky_sets mismatch'
     walls = {1, 4, 8, 10, 22, 27, 29}
     for n in range(SETS):
         orig = w[n * SET:(n + 1) * SET]
         assert set_bob[n * 7:(n + 1) * 7] == orig[:7], f'set {n} bob pens mismatch'
         if n not in walls:
             assert orig[6] == orig[0], f'set {n} scenery-only slot must duplicate pen 0'
-        own = sum(1 for x in set_rows[:n * 32] if x & 0x80) * 7
-        for k in range(32):
-            idx = set_rows[n * 32 + k] & 0x7f
+        own = sum(1 for x in set_rows[:n * 16] if x & 0x80) * 7
+        for k in range(16):                 # the foreground: the usual pens but for the last, as change_set() has it
+            assert orig[7 + k * 7:7 + (k + 1) * 7] == orig[:6] + [fg_last[n * 16 + k]], f'set {n} foreground row {k} mismatch'
+        for k in range(16):
+            idx = set_rows[n * 16 + k] & 0x7f
             unpacked = rows[own + idx * 7:own + idx * 7 + 7]
-            want = orig[7 + k * 7:7 + (k + 1) * 7] if k < 16 else orig[7 + 16 * 7 + (k - 16) * 8 + 1:7 + 16 * 7 + (k - 15) * 8]
+            want = orig[7 + 16 * 7 + k * 8 + 1:7 + 16 * 7 + (k + 1) * 8]
             err = sum(abs((x >> sh & 15) - (y >> sh & 15)) for x, y in zip(unpacked, want) for sh in (0, 4, 8))
-            assert err <= 1, f'set {n} row {k} packpal round-trip drift {err} > 1'
+            assert err <= (0 if n in skies else 1), f'set {n} background row {k} packpal round-trip drift {err}'
     print('palettes: 30 sets pack/unpack round-trip and pen-0 invariants valid')
 
 
@@ -405,12 +409,14 @@ def check_bg_fill_blank(romdir):
             break
     assert s.mem.r16(s.sym['_set']) == 0, 'did not reach Stage 1 after attract-mode demo'
     img = s.picture()
-    sky = (102, 102, 255)  # Stage 1 BG pen 1 (#66f)
+    # Stage 1's sky is graded: on a line it has its row's pens 6 and 7 and nothing else
+    with open(BUILD + '/palettes.bin', 'rb') as f: p = f.read()
+    pens = lambda row: {tuple((p[o] << 8 | p[o + 1]) >> sh & 15 for sh in (8, 4, 0)) for o in ((7 + 16 * 7 + row * 8 + i) * 2 for i in (6, 7))}
     # Check left (c < 40, previously pen 4 #220), middle, and right (c >= 40, previously pen 2 #220/#ed9)
     for x, y in ((40, 36), (120, 36), (220, 36), (80, 92), (168, 92), (232, 92)):
-        got = tuple(int(v) for v in img[y, x])
-        assert got == sky, f'Stage 1 sky corrupted at ({x},{y}): got {got}, expected {sky}'
-    print('bg fill_blank: Stage 1 sky after attract demo clean (#66f across c<40 and c>=40)')
+        got, sky = tuple(int(v) // 17 for v in img[y, x]), pens((y - 28 + 40) >> 4)
+        assert got in sky, f'Stage 1 sky corrupted at ({x},{y}): got {got}, expected one of {sky}'
+    print('bg fill_blank: Stage 1 sky after attract demo clean (the two pens of its row across c<40 and c>=40)')
 
 
 def main():
