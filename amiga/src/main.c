@@ -139,8 +139,10 @@ static u16 nearest(u16 c, const u16 *pens, u16 n) {
 
 /* pens (from 0) for the 15 colours of an arcade palette, own[0..6] to choose from. Each takes its nearest
  * pen or, if it lies about halfway to another one, perhaps that: whatever keeps shades that follow each
- * other in lightness on different pens, so that texture survives where nothing is dithered. tools/palettes.py's
- * flat_pens() is the same */
+ * other in lightness on different pens, so that texture survives where nothing is dithered. Scenery keeps off
+ * a pen much redder than the colour is, or brown rock and brick come out red. tools/palettes.py's flat_pens()
+ * is the same */
+#define RED 6 /* how much redder (in m) a scenery pen may be for free */
 static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
   static struct shade { s16 l, m, y; u16 more; u8 i, pen[2], from; } s[15];
   struct shade *e = s, *w;
@@ -152,6 +154,24 @@ static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
     s16 l = near_l, m = near_m, y = near_y, d;
     out[i] = a;
     if (!c) continue;
+    if (!is_bob && pa[1] - m > RED) {
+      for (k = 0, d0 = 65535; k < 7; k++, q += 3) {
+        s16 ex = q[1] - m - RED;
+        u16 sum = 0;
+        if (ex > 0) {
+          sum = (u16)(ex * ex);
+          if (sum > 5000) sum = 30000; else { sum += sum + sum; sum += sum; }
+          if (sum >= d0) continue;
+        }
+        d = l - q[0]; sum += (u16)(d * d);
+        if (sum >= d0) continue;
+        d = m - q[1]; sum += (u16)(d * d);
+        if (sum >= d0) continue;
+        d = y - q[2]; sum += (u16)(d * d);
+        if (sum < d0) { d0 = sum; a = k; }
+      }
+      out[i] = b = a; pa = near_at + a + a + a; q = near_at;
+    }
     if (d0) {
       u16 cool = !is_bob && ((c >> 4 & 15) > (c >> 8) + 1 || (c & 15) > (c >> 8) + 1);
       s16 far_l = is_bob ? 44 : cool ? 38 : 26, far_hue = is_bob ? 42 : cool ? 0x7fff : 36;
@@ -159,7 +179,7 @@ static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
         s16 dl = pa[0] - q[0], cm = pa[1] - q[1], cy = pa[2] - q[2];
         u16 dm;
         if (dl < 0) dl = -dl;
-        if (!dl || dl > far_l) continue;
+        if (!dl || dl > far_l || (!is_bob && q[1] - m > RED)) continue;
         if (cm < 0) cm = -cm;
         if (cy < 0) cy = -cy;
         if (cm + cy > far_hue) continue;

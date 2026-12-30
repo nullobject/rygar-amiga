@@ -64,11 +64,14 @@ TEMPLE_FLEX_WT = .03                # keep per-row flex pen from striping temple
 
 def flat_pens(cols, pens, bob):
     """pens (from 0) for the 16 colours of an arcade palette, as main.c's flat_pens() has them: the
-    nearest one or, about halfway to another, whichever keeps successive shades on different pens"""
+    nearest one or, about halfway to another, whichever keeps successive shades on different pens. Scenery keeps
+    off a pen much redder than the colour is, or brown rock and brick come out red"""
     cols, pens = np.asarray(cols).astype(int), np.asarray(pens).astype(int)
     m = M.astype(int)
     c, p = cols @ m, pens @ m
     d = ((c[:, None] - p[None]) ** 2).sum(2)
+    red = np.maximum(p[None, :, 1] - c[:, None, 1] - 6, 0) * (not bob) * cols.any(1)[:, None]
+    d = d + np.minimum(6 * red * red, 30000)
     out = d.argmin(1)
     order = [i for i in np.argsort(-c[:, 0], kind='stable') if i and cols[i].any()]
     shades = []                         # lightest first: colour, [(pen, what it costs)]
@@ -78,7 +81,7 @@ def flat_pens(cols, pens, bob):
         far_l, far_hue = (44, 42) if bob else (38, 1e9) if cool else (26, 36)
         dl, hue = np.abs(p[a, 0] - p[:, 0]), np.abs(p[a, 1:] - p[:, 1:]).sum(1)
         dm = ((c[i] - ((p[a] + p) >> 1)) ** 2).sum(1)
-        dm[(dl == 0) | (dl > far_l) | (hue > far_hue) | (dm * 2 >= d[i, a])] = 1 << 20
+        dm[(dl == 0) | (dl > far_l) | (hue > far_hue) | (dm * 2 >= d[i, a]) | (red[i] > 0)] = 1 << 20
         b = dm.argmin()
         shades.append((i, [(a, 0)] + ([(b, d[i, b] - d[i, a])] if dm[b] < 1 << 20 else [])))
     if not shades: return out
