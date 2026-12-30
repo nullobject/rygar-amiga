@@ -395,7 +395,13 @@ _convert:
 	beq.s	.down
 	lea	28(a0),a0
 	moveq	#-8,d3
-.down:	btst	#0,d2
+.down:	move.w	d2,d0
+	moveq	#0,d2				; flip bit 2: alternate t (even y) and t + 1024 (odd y)
+	btst	#2,d0
+	beq.s	.nodith
+	move.w	#1024,d2
+.nodith:
+	btst	#0,d0
 	bne	.mirrored
 .line:
 	moveq	#0,d0
@@ -433,6 +439,8 @@ _convert:
 	lsr.w	#8,d1
 	move.b	d1,(a2)
 	add.w	d6,a2
+	add.w	d2,a1
+	neg.w	d2
 	dbra	d7,.line
 	movem.l	(sp)+,d2-d7/a2-a3
 	rts
@@ -480,6 +488,8 @@ _convert:
 	lsr.w	#8,d1
 	move.b	d1,(a2)
 	add.w	d6,a2
+	add.w	d2,a1
+	neg.w	d2
 	dbra	d7,.mline
 	movem.l	(sp)+,d2-d7/a2-a3
 	rts

@@ -54,7 +54,9 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
 SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
 TOP, BOT = 24, 208                  # the lines between the HUD's
 
-BOB_WT = .80                        # weight of enemies against foreground tiles
+BOB_WT = 1.5                        # weight of enemies against foreground tiles
+PAL_MEAN_WT, PAL_MAX_WT = .22, .18  # and of each sprite palette by itself: their mean, and the worst-served one
+TINT_WT = 1.0                       # penalty for a sprite palette as a whole changing hue: grey enemies stay grey
 SEAM_WT = 14.0                      # penalty for a foreground colour changing across a row boundary
 FLAT_WT = 1.6                       # penalty for adjacent foreground shades collapsing to one pen
 TEMPLE_FLEX_WT = .03                # keep per-row flex pen from striping temple walls
@@ -103,24 +105,38 @@ def flat_row(px, pal, pens, bob):
     return o
 
 
-def halfway_dist(cols, fixed, max_dl=44.0, max_ch=42.0):
-    """M-space squared distance to the nearest pen or, for a little more, to halfway between two that aren't
-    far apart: there flat_pens() can choose, which keeps shades apart"""
-    fm, cm = fixed @ M, cols @ M
-    d0 = ((cm[:, None, :] - fm[None, :, :]) ** 2).sum(2).min(1)
-    best = d0.copy()
-    nz = cols.sum(1) > 0
-    K = len(fixed)
-    for a in range(K):
-        for b in range(a + 1, K):
-            dl = abs(fm[a, 0] - fm[b, 0])
-            if dl > max_dl: continue
-            if max_ch is not None and abs(fm[a, 1] - fm[b, 1]) + abs(fm[a, 2] - fm[b, 2]) > max_ch: continue
-            dm = ((cm - np.floor((fm[a] + fm[b]) / 2.0)) ** 2).sum(1)
-            mult = 3.0 if (max_ch is not None and dl > 32.0) else 2.0
-            eff = dm + 0.0625 * (dl ** 2)
-            best = np.where(nz & (dm * mult < d0) & (eff < best), eff, best)
-    return best
+MIX_L, MIX_HUE = 30, 36             # how far apart two pens of a mix may be: lightness, and the hues together
+
+
+def bob_pens(spal, usual):
+    """for the 16 colours of a sprite palette the two pens (from 0) that main.c's spr_pairs() checkers: the
+    same one twice, flat_pens()'s, unless soft_mix() there finds two close pens whose mean is clearly nearer"""
+    spal, usual = np.asarray(spal).astype(int), np.asarray(usual).astype(int)
+    m = M.astype(int)
+    pa = flat_pens(spal, usual, True)
+    pb = pa.copy()
+    n = 6 if np.array_equal(usual[6], usual[0]) else 7
+    c, p = spal @ m, usual[:n] @ m
+    for h in range(1, 16):
+        d0 = ((c[h] - usual @ m) ** 2).sum(1).min()
+        if not spal[h].any() or not d0: continue
+        best = d0
+        for i in range(n):
+            for j in range(i + 1, n):
+                if abs(p[i, 0] - p[j, 0]) > MIX_L or np.abs(p[i, 1:] - p[j, 1:]).sum() > MIX_HUE: continue
+                dm = ((c[h] - ((p[i] + p[j]) >> 1)) ** 2).sum()
+                if dm * 2 < d0 and dm < best: best, pa[h], pb[h] = dm, i, j
+    return pa, pb
+
+
+def bob_row(px, pal, usual, y, xs):
+    """a line's sprite pixels, numbers of arcade colours at columns xs, in the pens' colours"""
+    o = np.empty((len(px), 3), int)
+    for sp in np.unique(px >> 4):
+        m = px >> 4 == sp
+        pa, pb = bob_pens(pal[sp * 16:sp * 16 + 16], usual)
+        o[m] = usual[np.where(((xs[m] ^ y) & 1) == 1, pb[px[m] & 15], pa[px[m] & 15])]
+    return o
 
 
 def count(px):
@@ -376,7 +392,13 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
     def pal_protection(fixed):
         if not active_pals: return 0.0
         per = [(dist(pc, fixed).min(1) * pw).sum() for pc, pw in active_pals]
-        return .22 * (sum(per) / len(per)) + .18 * max(per)
+        return PAL_MEAN_WT * (sum(per) / len(per)) + PAL_MAX_WT * max(per) + tint(fixed)
+
+    def tint(fixed):
+        if not active_pals or not TINT_WT: return 0.0
+        off = [(((pc - fixed[dist(pc, fixed).argmin(1)]) * pw[:, None]).sum(0) @ M)[1:] for pc, pw in active_pals]
+        per = [(x ** 2).sum() for x in off]
+        return TINT_WT * (sum(per) / len(per) + max(per))
 
     def temple_flex_penalty(fixed, flex):
         if not n_flex or temple is None: return 0.0
@@ -565,25 +587,20 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
         g_d = 1 if r_d == 2 else min(fixed[dj, 1], 1)
         fixed[dj] = np.array([r_d, g_d, 0], float)
 
-    # Polish: nudge non-dark steady pens toward gamut corners (e.g. teal/gold/white) that have more of the
-    # colours halfway between them, where flat_pens() has a choice, while keeping temples consistent.
-    def eval_halfway(fx, fl):
-        err = (halfway_dist(bob_col, fx) * bob_wt).sum() if len(bob_col) else 0.0
+    # Polish: nudge non-dark steady pens one step at a time, while keeping temples consistent. The sprites'
+    # soft mixes (see bob_pens) are left out: counting on them would spread the pens until every sprite is checkered.
+    def eval_polish(fx, fl):
+        err = (dist(bob_col, fx).min(1) * bob_wt).sum() if len(bob_col) else 0.0
         if len(txt_col): err += (dist(txt_col, fx).min(1) * txt_wt).sum()
         if active_pals:
-            per = [(halfway_dist(pc, fx) * pw).sum() for pc, pw in active_pals]
-            err += .24 * (sum(per) / len(per)) + .20 * max(per)
+            per = [(dist(pc, fx).min(1) * pw).sum() for pc, pw in active_pals]
+            err += PAL_MEAN_WT * (sum(per) / len(per)) + PAL_MAX_WT * max(per) + tint(fx)
         fg_e = fl_e = sm_e = 0.0
         for k in range(16):
             c, w = row_items[k]
             if len(c):
                 pk = np.vstack([fx, fl[k]]) if n_flex else fx
-                d_fg = dist(c, pk).min(1)
-                cool = (c[:, 1] > c[:, 0] + 1) | (c[:, 2] > c[:, 0] + 1)
-                d_fg = d_fg.copy()
-                if cool.any():
-                    d_fg[cool] = np.minimum(d_fg[cool], halfway_dist(c[cool], pk, max_dl=38.0, max_ch=None))
-                fg_e += (d_fg * w).sum()
+                fg_e += (dist(c, pk).min(1) * w).sum()
                 fl_e += flat_cost_row(k, pk)
         if n_flex:
             for ka, kb, c, w in seam_items:
@@ -595,7 +612,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
             t_e = 0.08 * (dist(t_cols, fx).min(1) * t_w).sum() + temple_flex_penalty(fx, fl)
         return err + fg_e + sm_e + .25 * fl_e + t_e
 
-    cur_da = eval_halfway(fixed, flex)
+    cur_da = eval_polish(fixed, flex)
     for _ in range(3):
         moved = False
         for j in range(n_fixed):
@@ -607,7 +624,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
                         if nv < 0 or nv > 15: continue
                         old = fixed[j, ch]
                         fixed[j, ch] = nv
-                        sc = eval_halfway(fixed, flex)
+                        sc = eval_polish(fixed, flex)
                         if sc < cur_da - 1e-6:
                             cur_da = sc; moved = True
                         else:
@@ -668,7 +685,7 @@ def main():
                 m = t[y]
                 if m.any(): o[y][m] = c[dist(a[y][m], usual).argmin(1)]
                 m = b[y]
-                if m.any(): o[y][m] = flat_row(full[y][m], pal, usual, True)
+                if m.any(): o[y][m] = bob_row(full[y][m], pal, usual, y, np.nonzero(m)[0])
             pl = (full != e.indices(14)) & (full < 16)
             o[pl] = a[pl]
             prev.append(np.hstack([a, o]))

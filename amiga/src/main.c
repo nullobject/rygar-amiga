@@ -63,7 +63,7 @@ extern const u16 set_bob[], rows[], hud_pens[]; extern const u8 set_rows[]; /* s
 /* far: beyond what a4 reaches, see link.ld */
 __far static u32 tab[3][16][16];     /* per kind (TEXT/HUD/HUDSPR) and colour: pixel -> plane bits, a byte each */
 __far static u32 tab_bg[16][16][16];
-__far static u32 pair_bss[4][256];   /* four of the 1 KB bob pair tables live in spare BSS so bob_pool stays full-size */
+__far static u32 pair_bss[2][512];   /* two of the 2 KB bob pair tables live in spare BSS so bob_pool stays full-size */
 __far static u32 text_bss[256];      /* one 1 KB text pair table in spare BSS */
 static u8 tab_fg[16][16][16];     /* for the foreground just pens: row, colour, pixel */
 static u8 tab_ok[3][16], tab_bg_ok[16][16], tab_fg_ok[16][16];
@@ -139,7 +139,7 @@ static u16 nearest(u16 c, const u16 *pens, u16 n) {
 
 /* pens (from 0) for the 15 colours of an arcade palette, own[0..6] to choose from. Each takes its nearest
  * pen or, if it lies about halfway to another one, perhaps that: whatever keeps shades that follow each
- * other in lightness on different pens, so that texture survives without dithering. tools/palettes.py's
+ * other in lightness on different pens, so that texture survives where nothing is dithered. tools/palettes.py's
  * flat_pens() is the same */
 static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
   static struct shade { s16 l, m, y; u16 more; u8 i, pen[2], from; } s[15];
@@ -898,11 +898,41 @@ SMALL void flush_bobs(void) {
 
 static void bob_room(u32 n) { if (bob_pool + n > (u8 *)BOB_POOL_END) flush_bobs(); }
 
-/* two pixels at once: 1 KB for each palette. All of the sprites' fit, so each is made once a round */
-#define NSPR 16
+/* a bob's colour as a 2x2 mix of two pens (one | other << 4, from 0), or 0xff. Only pens that are close:
+ * the pattern has to stay soft. And only where their mean is clearly nearer than any pen is.
+ * tools/palettes.py's soft_mix() is the same */
+#define MIX_L 30
+#define MIX_HUE 36
+static SMALL u8 soft_mix(u16 c) {
+  const s16 *pa, *pb;
+  s16 l, m, y;
+  u16 d0, best, i, j, n = pens_bob[6] == pens_bob[0] ? 6 : 7; /* skip duplicated scenery slot */
+  u8 r = 0xff;
+  nearest(c, pens_bob, 7);
+  l = near_l; m = near_m; y = near_y; best = d0 = near_d;
+  if (!c || !d0) return r;
+  for (i = 0, pa = near_at; i < n; i++, pa += 3)
+    for (j = i + 1, pb = pa + 3; j < n; j++, pb += 3) {
+      s16 dl = pa[0] - pb[0], cm = pa[1] - pb[1], cy = pa[2] - pb[2], d;
+      u16 dm;
+      if (dl < 0) dl = -dl;
+      if (dl > MIX_L) continue;
+      if (cm < 0) cm = -cm;
+      if (cy < 0) cy = -cy;
+      if (cm + cy > MIX_HUE) continue;
+      d = l - ((pa[0] + pb[0]) >> 1); dm = (u16)(d * d);
+      d = m - ((pa[1] + pb[1]) >> 1); dm += (u16)(d * d);
+      d = y - ((pa[2] + pb[2]) >> 1); dm += (u16)(d * d);
+      if ((u16)(dm + dm) < d0 && dm < best) { best = dm; r = (u8)(i | j << 4); }
+    }
+  return r;
+}
+
+/* two pixels at once: sprites use 2 KB (even-y + odd-y for the 2x2 mixes), text uses 1 KB */
+#define NSPR 9
 #define NTEXT 2
 static u32 *spr_pair[NSPR], *text_pair[NTEXT];
-static u8 spr_ok[NSPR];
+static u8 spr_tag[NSPR], spr_next;
 static u8 text_tag[NTEXT], text_next;
 
 static void all_pairs(u32 *d, const u32 *t) {
@@ -911,17 +941,28 @@ static void all_pairs(u32 *d, const u32 *t) {
 }
 
 static RARE const u32 *spr_pairs(u16 colour) {
-  if (!spr_ok[colour]) {
-    u8 own[16];
-    u32 t[16];
-    u16 i;
-    spr_ok[colour] = 1;
-    flat_pens(pal0 + colour * 16, pens_bob, 1, own);
-    t[0] = 0;
-    for (i = 1; i < 16; i++) t[i] = pen_tab[own[i] + 1 + 8]; /* plane 3: the mask */
-    all_pairs(spr_pair[colour], t);
+  u8 tag = (u8)(colour + 1), own[16];
+  u16 i, h, l;
+  const u16 *p = pal0 + colour * 16;
+  u32 *d, *e, ta[16], tb[16];
+  for (i = 0; i < NSPR; i++) if (spr_tag[i] == tag) return spr_pair[i];
+  i = spr_next;
+  if (++spr_next == NSPR) spr_next = 0;
+  spr_tag[i] = tag;
+  d = spr_pair[i]; e = d + 256;
+  flat_pens(p, pens_bob, 1, own);
+  ta[0] = tb[0] = 0;
+  for (h = 1; h < 16; h++) {
+    u8 mix = soft_mix(p[h]);
+    if (mix == 0xff) mix = own[h] | own[h] << 4;
+    ta[h] = pen_tab[(mix & 15) + 1 + 8];  /* plane 3: the mask */
+    tb[h] = pen_tab[(mix >> 4) + 1 + 8];
   }
-  return spr_pair[colour];
+  for (h = 0; h < 16; h++) {
+    u32 va = ta[h] << 1, vb = tb[h] << 1;
+    for (l = 0; l < 16; l++) { *d++ = va | tb[l]; *e++ = vb | ta[l]; }
+  }
+  return spr_pair[i];
 }
 
 static RARE const u32 *text_pairs(u16 colour) {
@@ -973,7 +1014,7 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
         for (y = 0; y < tiles; y++)
           for (x = 0; x < tiles; x++)
             convert(tile8(kind, (code + part(flip & 1 ? tiles - 1 - x : x, flip & 2 ? tiles - 1 - y : y)) & 4095),
-                    t, d + MULU(y, row) + x, bpr, half, flip);
+                    t, d + MULU(y, row) + x, bpr, half, flip | 4);
       } else {
         const u32 *t = colours(kind, colour);
         const u8 *s = tile8(kind, code);
@@ -1843,7 +1884,7 @@ static SMALL void change_set(s16 n) {
     for (i = 0; i < 7; i++) *p++ = *q++;
   }
   for (i = 0; i < 16; i++) tab_ok[K_TEXT][i] = 0;
-  for (i = 0; i < NSPR; i++) spr_ok[i] = 0;
+  for (i = 0; i < NSPR; i++) spr_tag[i] = 0;
   for (i = 0; i < NTEXT; i++) text_tag[i] = 0;
   for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = tab_fg_ok[k][i] = 0;
   for (k = 0, q = pens_fg; k < 16; k++) for (i = 0; i < 7; i++) *m++ = (u32)(0x182 + i * 2) << 16 | *q++;
@@ -2047,11 +2088,12 @@ SMALL int main(void) {
   }
   m = (u8 *)fixed_copper((u16 *)m);
   pool_start = m; m += TILE_POOL + 4;   /* new_tile() writes 2 bytes too many */
-  for (i = 0; i < 4; i++) spr_pair[i] = pair_bss[i];
+  spr_pair[0] = pair_bss[0];
+  spr_pair[1] = pair_bss[1];
   text_pair[0] = text_bss;
   if (text_end + 1024 <= (u8 *)BANKED) text_pair[1] = (u32 *)text_end;
   else { text_pair[1] = (u32 *)m; m += 1024; }
-  for (i = 4; i < NSPR; i++) { spr_pair[i] = (u32 *)m; m += 1024; }
+  for (i = 2; i < NSPR; i++) { spr_pair[i] = (u32 *)m; m += 2048; }
 #ifdef BENCH
   bench_kept = bench_at = (u16 *)m; m += BENCH_KEEP * 22;
 #endif

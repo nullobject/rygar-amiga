@@ -95,7 +95,8 @@ void copy_longs(u32 *to, const u32 *from, u32 n);
 u16 diff_words(const u8 *now, u8 *shadow, u16 *list, u32 longs, const u8 *base); /* offsets from base of the words that changed */
 
 /* an 8 x 8 tile of a sprite: t has the plane bits of two pixels for each byte value. Three
- * planes bpr bytes apart to dst, the mask three times to dst + mask; flip bit 0 x, bit 1 y */
+ * planes bpr bytes apart to dst, the mask three times to dst + mask; flip bit 0 x, bit 1 y,
+ * bit 2 2x2 mixes (odd-y table at t + 256 longs) */
 void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask, u32 flip);
 
 #endif
