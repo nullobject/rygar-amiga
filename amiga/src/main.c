@@ -278,11 +278,12 @@ static const u32 *fg_colours(u16 row, u16 colour) {
 static u8 sunny;
 
 /* Rounds with a graded sky (tools/palettes.py's SKY): pens 6 and 7 are the sky's alone. A row starts in one and
- * ends in the other, mixed in a 4x4 pattern with more of the second every 4 lines, and its colours make the
- * row after it start in that pen: plane 0 of a tile's 16 lines of sky in an even row, the other way in an odd one */
+ * ends in the other, mixed in whole lines so that it looks the same wherever the background has scrolled to, and
+ * its colours make the row after it start in that pen: SKY_LINES has a bit for each of a tile's 16 lines that is
+ * the second pen's in an even row, and the first's in an odd one */
 extern const u32 sky_sets;
 static u8 sky;
-static const u16 sky_mix[16] = {0x8888, 0x0000, 0x2222, 0x0000, 0xaaaa, 0x4444, 0xaaaa, 0x1111, 0xeeee, 0x5555, 0xbbbb, 0x5555, 0xffff, 0xdddd, 0xffff, 0x7777};
+#define SKY_LINES 0xf750
 
 static u32 bg_pen(u16 row, u16 colour) {
   if (sky && colour == pal0[0x100]) return spread(6);
@@ -352,10 +353,9 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
       s += y == 7 ? 36 : 4;
     }
   }
-  if (l->bg && sky) {                   /* the sky's pattern, where pens 6 and 7 are */
-    u16 *w = (u16 *)(pool_start + l->slot[h]), flip = row & 1 ? 0xffff : 0;
-    const u16 *q = sky_mix;
-    for (y = 16; y; y--, w += 3) { u16 m = w[1] & w[2]; w[0] = (w[0] & ~m) | (m & (*q++ ^ flip)); }
+  if (l->bg && sky) {                   /* the sky's lines, where pens 6 and 7 are */
+    u16 *w = (u16 *)(pool_start + l->slot[h]), q = row & 1 ? ~SKY_LINES : SKY_LINES;
+    for (y = 16; y; y--, w += 3, q >>= 1) { u16 m = w[1] & w[2]; if (q & 1) w[0] |= m; else w[0] &= ~m; }
   }
   return (const u16 *)(pool_start + l->slot[h]);
 }
@@ -592,7 +592,7 @@ static SMALL void fill_blank(layer *l, s16 c0) {
      * row 15 wraps past RING so draw_cell() handles its 17 columns */
     u16 r, k;
     d += c0 * 2;
-    if (sky) for (r = 0; r < 15; r++) for (k = 0; k < 17; k++) draw_cell(l, (r << 5) | ((c0 + k) & 31), c0 + k); /* patterned */
+    if (sky) for (r = 0; r < 15; r++) for (k = 0; k < 17; k++) draw_cell(l, (r << 5) | ((c0 + k) & 31), c0 + k); /* lined */
     else for (r = 0; r < 15; r++, d += 16 * LINE) {
       u16 pen = sunny ? 7 : nearest(pal0[0x100], pens_bg + r * 8, 8);
       for (k = 0; k < 3; k++) {
