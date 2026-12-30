@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release tag
         id: meta
@@ -44,7 +44,7 @@ jobs:
           echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -54,9 +54,28 @@ jobs:
           python3 -m pip install numpy pillow machine68k
           python3 -I -c "import numpy, PIL, machine68k; print('numpy', numpy.__version__, 'Pillow', PIL.__version__)"
 
+      - name: Check Kickstart 1.3 secret
+        id: kick
+        env:
+          KICK13_URL: ${{ secrets.KICK13_URL }}
+        run: |
+          if [ -n "$KICK13_URL" ]; then
+            echo "has_kick=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_kick=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping FS-UAE benchmark gate (KICK13_URL not set)."
+          fi
+
+      - name: Install FS-UAE, socat & headless Xvfb
+        if: steps.kick.outputs.has_kick == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fs-uae socat xvfb libgl1-mesa-dri
+          fs-uae --version
+
       - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
         id: cache-gcc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/opt/m68k-amigaos-gcc
           key: m68k-amigaos-gcc-${{ env.TOOLCHAIN_VERSION }}-x86_64-linux
@@ -104,15 +123,35 @@ jobs:
           done
           echo "Verified all 18 ROM files in roms/"
 
+      - name: Fetch Kickstart 1.3 ROM
+        if: steps.kick.outputs.has_kick == 'true'
+        env:
+          KICK13_URL: ${{ secrets.KICK13_URL }}
+        run: |
+          mkdir -p "$HOME/Documents/FS-UAE/Kickstarts"
+          curl -fsSL -o "$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom" "$KICK13_URL"
+          ls -la "$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom"
+
       - name: Build ADF and hard-drive executable
         run: |
           cd amiga
           make -j"$(nproc)" all
 
-      - name: Run verification suite
+      - name: Run verification suite, fuzz smoke tests, and build matrix
         run: |
           cd amiga
-          make check
+          make check-all
+
+      - name: Run FS-UAE 1 MB Chip-only A500 benchmark & regression gate
+        if: steps.kick.outputs.has_kick == 'true'
+        env:
+          SDL_VIDEODRIVER: x11
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          BENCH_SECONDS: '240'
+        run: |
+          cd amiga
+          xvfb-run -a --server-args="-screen 0 640x480x24" make bench
 
       - name: Verify ADF bootblock and Amiga executable hunks
         run: |
@@ -139,6 +178,29 @@ jobs:
           assert nhunks == 2 and len(chips) == 1 and chips[0][0] == 1, (
               f"{path}: expected 2 hunks with hunk 1 MEMF_CHIP, got {nhunks} hunks, chips={chips}"
           )
+          pos = 20 + 4 * nhunks
+          htype, hlen = struct.unpack(">2I", data[pos:pos + 8])
+          pos += 8 + hlen * 4
+          assert htype == 0x3E9
+          while True:
+              tag = struct.unpack(">I", data[pos:pos + 4])[0]
+              pos += 4
+              if tag == 0x3F2:
+                  break
+              if tag == 0x3EC:
+                  while True:
+                      cnt = struct.unpack(">I", data[pos:pos + 4])[0]
+                      pos += 4
+                      if cnt == 0:
+                          break
+                      pos += 4 + cnt * 4
+              else:
+                  raise AssertionError(f"unexpected hunk tag {tag:#x}")
+          htype1, hlen1 = struct.unpack(">2I", data[pos:pos + 8])
+          pos += 8
+          assert htype1 == 0x3EA and data[pos:pos + hlen1 * 4] == adf[1024:1024 + hlen1 * 4], (
+              f"{path}: Hunk 1 payload does not match rygar.adf image"
+          )
           PY
 
       - name: Bundle release ZIP
@@ -154,7 +216,7 @@ jobs:
           sha256sum "$ZIP"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           draft: ${{ steps.meta.outputs.draft == 'true' }}

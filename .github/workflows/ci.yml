@@ -1,0 +1,201 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  TOOLCHAIN_VERSION: v16.2-rc29
+
+jobs:
+  test:
+    name: Build, Verify & FS-UAE Regression Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Static Python syntax check
+        run: python3 -I -m py_compile tools/*.py amiga/tools/*.py
+
+      - name: Check ROM secrets availability
+        id: secrets
+        env:
+          RYGAR_ROMS_URL: ${{ secrets.RYGAR_ROMS_URL }}
+          KICK13_URL: ${{ secrets.KICK13_URL }}
+        run: |
+          if [ -n "$RYGAR_ROMS_URL" ]; then
+            echo "has_roms=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_roms=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping ROM-dependent build & test steps (RYGAR_ROMS_URL unavailable, e.g. external fork PR)."
+          fi
+          if [ -n "$KICK13_URL" ]; then
+            echo "has_kick=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_kick=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping FS-UAE benchmark gate (KICK13_URL unavailable)."
+          fi
+
+      - name: Install Python build dependencies
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy pillow machine68k
+          python3 -I -c "import numpy, PIL, machine68k; print('numpy', numpy.__version__, 'Pillow', PIL.__version__)"
+
+      - name: Install FS-UAE, socat & headless Xvfb
+        if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fs-uae socat xvfb libgl1-mesa-dri
+          fs-uae --version
+
+      - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
+        if: steps.secrets.outputs.has_roms == 'true'
+        id: cache-gcc
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/opt/m68k-amigaos-gcc
+          key: m68k-amigaos-gcc-${{ env.TOOLCHAIN_VERSION }}-x86_64-linux
+
+      - name: Install AmigaPorts m68k-amigaos-gcc toolchain
+        if: steps.secrets.outputs.has_roms == 'true' && steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          VER_STRIPPED="${TOOLCHAIN_VERSION#v}"
+          URL="https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/${TOOLCHAIN_VERSION}/m68k-amigaos-gcc-${VER_STRIPPED}-x86_64-linux.tar.xz"
+          mkdir -p "$HOME/.local/opt/m68k-amigaos-gcc"
+          curl -fsSL "$URL" | tar -xJ -C "$HOME/.local/opt/m68k-amigaos-gcc" --strip-components=1
+
+      - name: Verify toolchain
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          TOOLBIN="$HOME/.local/opt/m68k-amigaos-gcc/bin"
+          echo "$TOOLBIN" >> "$GITHUB_PATH"
+          "$TOOLBIN/m68k-amigaos-gcc" --version
+          "$TOOLBIN/vasmm68k_mot" -h 2>&1 | sed -n '1,3p' || true
+          "$TOOLBIN/vlink" -h 2>&1 | sed -n '1,2p' || true
+
+      - name: Fetch and unpack arcade ROMs
+        if: steps.secrets.outputs.has_roms == 'true'
+        env:
+          RYGAR_ROMS_URL: ${{ secrets.RYGAR_ROMS_URL }}
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          curl -fsSL -o "$TMP_DIR/roms.zip" "$RYGAR_ROMS_URL"
+          mkdir -p "$TMP_DIR/extract" roms
+          unzip -q "$TMP_DIR/roms.zip" -d "$TMP_DIR/extract"
+
+          REQUIRED="5.5p cpu_1f.bin cpu_4h.bin cpu_5j.bin cpu_5m.bin cpu_8k.bin vid_6b.bin vid_6c.bin vid_6e.bin vid_6f.bin vid_6g.bin vid_6h.bin vid_6j.bin vid_6k.bin vid_6l.bin vid_6n.bin vid_6o.bin vid_6p.bin"
+          for f in $REQUIRED; do
+            FOUND="$(find "$TMP_DIR/extract" -type f -name "$f" | head -n 1)"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Missing required ROM file: $f"
+              exit 1
+            fi
+            cp "$FOUND" "roms/$f"
+          done
+          echo "Verified all 18 ROM files in roms/"
+
+      - name: Fetch Kickstart 1.3 ROM
+        if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
+        env:
+          KICK13_URL: ${{ secrets.KICK13_URL }}
+        run: |
+          mkdir -p "$HOME/Documents/FS-UAE/Kickstarts"
+          curl -fsSL -o "$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom" "$KICK13_URL"
+          ls -la "$HOME/Documents/FS-UAE/Kickstarts/kickstart-1.3.rom"
+
+      - name: Build ADF and hard-drive executable
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          cd amiga
+          make -j"$(nproc)" all
+
+      - name: Run verification suite and fuzz smoke tests
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          cd amiga
+          make check check-fuzz
+
+      - name: Verify optional build matrix
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          cd amiga
+          make check-builds
+
+      - name: Verify ADF bootblock and Amiga executable hunks
+        if: steps.secrets.outputs.has_roms == 'true'
+        run: |
+          python3 - <<'PY'
+          import struct
+
+          adf = open("amiga/build/rygar.adf", "rb").read()
+          assert len(adf) == 901120, f"rygar.adf: expected 901120 bytes, got {len(adf)}"
+          assert adf[:4] == b"DOS\x00", f"rygar.adf: bad DOS header {adf[:4]!r}"
+          s = 0
+          for i in range(0, 1024, 4):
+              s += int.from_bytes(adf[i:i + 4], "big")
+              s = (s & 0xFFFFFFFF) + (s >> 32)
+          assert s == 0xFFFFFFFF, f"rygar.adf: bad bootblock checksum {s:#010x}"
+          print(f"amiga/build/rygar.adf: {len(adf)} bytes, DOS0 bootblock checksum valid")
+
+          path = "amiga/build/hd/rygar"
+          data = open(path, "rb").read()
+          hdr, nstr, nhunks, first, last = struct.unpack(">5I", data[:20])
+          assert hdr == 0x3F3, f"{path}: bad HUNK_HEADER {hdr:#x}"
+          sizes = struct.unpack(f">{nhunks}I", data[20:20 + 4 * nhunks])
+          chips = [(i, (sz & 0x3FFFFFFF) * 4) for i, sz in enumerate(sizes) if sz & 0x40000000]
+          print(f"{path}: {len(data)} bytes, {nhunks} hunks, CHIP hunks={chips}")
+          assert nhunks == 2 and len(chips) == 1 and chips[0][0] == 1, (
+              f"{path}: expected 2 hunks with hunk 1 MEMF_CHIP, got {nhunks} hunks, chips={chips}"
+          )
+          pos = 20 + 4 * nhunks
+          htype, hlen = struct.unpack(">2I", data[pos:pos + 8])
+          pos += 8 + hlen * 4
+          assert htype == 0x3E9
+          while True:
+              tag = struct.unpack(">I", data[pos:pos + 4])[0]
+              pos += 4
+              if tag == 0x3F2:
+                  break
+              if tag == 0x3EC:
+                  while True:
+                      cnt = struct.unpack(">I", data[pos:pos + 4])[0]
+                      pos += 4
+                      if cnt == 0:
+                          break
+                      pos += 4 + cnt * 4
+              else:
+                  raise AssertionError(f"unexpected hunk tag {tag:#x}")
+          htype1, hlen1 = struct.unpack(">2I", data[pos:pos + 8])
+          pos += 8
+          assert htype1 == 0x3EA and data[pos:pos + hlen1 * 4] == adf[1024:1024 + hlen1 * 4], (
+              f"{path}: Hunk 1 payload does not match rygar.adf image"
+          )
+          PY
+
+      - name: Run FS-UAE 1 MB Chip-only A500 benchmark & regression gate
+        if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
+        env:
+          SDL_VIDEODRIVER: x11
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          BENCH_SECONDS: '240'
+        run: |
+          cd amiga
+          xvfb-run -a --server-args="-screen 0 640x480x24" make bench
