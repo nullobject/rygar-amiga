@@ -43,9 +43,14 @@ WARN_BORDER = (200, 90, 90)
 WARN_ERR = 28.0  # /255 mean RGB error highlight threshold
 
 
+SKIES = set()                           # the sets with a graded sky, of the palettes last loaded
+
+
 def load_sets(path):
     with open(path, 'rb') as f:
         w = np.frombuffer(f.read(), '>u2')
+    SKIES.clear()
+    SKIES.update(int(x) for x in w[30 * SET + 16:-1])
     rgb = lambda a: np.stack([(a >> 8) & 15, (a >> 4) & 15, a & 15], -1)
     sets = []
     for r in range(30):
@@ -95,7 +100,12 @@ def render_frame(e, st, set_idx, sets, clean=False):
     brow = (yy + 16 + int(e.scroll[5])) >> 4 & 15
     sx, sy = int(e.scroll[0]), int(e.scroll[2])
     for y in range(P.TOP, P.BOT):
-        o[y] = back[brow[y]][P.dist(pal[bg[y]], back[brow[y]]).argmin(1)]
+        if set_idx in SKIES:
+            o[y] = back[brow[y]][:6][P.dist(pal[bg[y]], back[brow[y]][:6]).argmin(1)]
+            m = (pal[bg[y]] == pal[256]).all(1)
+            line = (y + 16 + int(e.scroll[5])) & 255
+            o[y][m] = P.sky_line(back[brow[y]], line, np.nonzero(m)[0] + int(e.scroll[3]))
+        else: o[y] = back[brow[y]][P.dist(pal[bg[y]], back[brow[y]]).argmin(1)]
         c = front[(y + 16 + sy) >> 4 & 15]
         m = f[y]
         if m.any(): o[y][m] = P.flat_row(full[y][m], pal, c, False)

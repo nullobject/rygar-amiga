@@ -16,7 +16,7 @@ usage: palettes.py romdir out.bin [preview.png]
 
 Needs out/samples (tools/samples.py). out.bin, big-endian 12-bit colours: 30 sets (27
 rounds, the title and other screens, the demo) of 7 + 16 x 7 + 16 x 8 words, then the 16 HUD
-colours. A set's first 7 are the pens' usual colours, for choosing a bob's pens. The first of
+colours, then the sets with a graded sky; and FFFF. A set's first 7 are the pens' usual colours, for choosing a bob's pens. The first of
 each background row's 8 is black: the display's border shows it. In the rounds with
 the sun the last is the colour where the background is empty.
 """
@@ -53,6 +53,27 @@ WALLS = [1, 4, 8, 10, 22]           # rounds between large plain walls, where ro
                                     # their own show as stripes: all 7 pens stay steady
 SUN = [3, 7, 11, 15, 19, 23, 28]    # rounds with a big sun behind the background, sprites 0-8
 TOP, BOT = 24, 208                  # the lines between the HUD's
+SKY = {0: ('day', 96)}              # rounds whose sky is graded: how, and over how many lines from the top
+BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
+
+
+def sky_rows(r, sky, sy):
+    """a graded sky's two pens, 6 and 7, in each of the background's 16 rows. A row starts in one colour and ends
+    in the next, mixed in a 4x4 pattern with more of the second every 4 lines (main.c's new_tile(), and
+    oscar-amiga's title), and the row after it starts with that in the same pen: so the pens take turns"""
+    how, n = SKY[r]
+    s = np.array(sky, float)
+    top, low = {'day': (s * [.45, .45, .85], s + ([13, 14, 15] - s) * .55)}[how]
+    first = (40 + sy) & 255             # the map's line at the playfield's top
+    t = np.clip((np.arange(17) * 16 - first) / n, 0, 1)[:, None]
+    c = np.clip(np.round(top + (low - top) * t ** 1.6), 0, 15).astype(int)
+    return [(c[k], c[k + 1]) if k % 2 == 0 else (c[k + 1], c[k]) for k in range(16)]
+
+
+def sky_line(pens, line, xs):
+    """the sky's colours on a line of the background's map, at the map's columns xs: of its row's 8 pens"""
+    return pens[6 + ((BAYER[line & 3, np.asarray(xs) & 3] < (line & 12) + 2) ^ (line >> 4 & 1))]
+
 
 BOB_WT = 1.5                        # weight of enemies against foreground tiles
 PAL_MEAN_WT, PAL_MAX_WT = .22, .18  # and of each sprite palette by itself: their mean, and the worst-served one
@@ -652,11 +673,12 @@ def colours(e, r, S, ends, hud, gpal, temple=None):
     n_fixed = 7 if r in WALLS or not fg_row.any() else 6
     usual, front = fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, temple if r < 27 else None)
     if r in WALLS: rows = [sum(rows, [])] * 16
-    if r in SUN:                        # pen 7 is the empty background's alone
+    if r in SUN or r in SKY:            # pen 7 is the empty background's alone, or pens 6 and 7 the sky's
         rows = [[np.concatenate(x)] if x else x for x in rows]
         rows = [[x[0][(x[0] != sky).any(1)]] if x else x for x in rows]
-    back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
+    back = [fit(*count(np.concatenate(x)), 7 if r in SUN else 6 if r in SKY else 8, [(0, 0, 0)]) if x and len(x[0]) else None for x in rows]
     if r in SUN: back = [np.vstack([x, sky]) if x is not None else None for x in back]
+    if r in SKY: back = [np.vstack([x, sky, sky]) if x is not None else None for x in back]
     for k in range(16):                 # rows that never showed: like the nearest one
         if back[k] is None: back[k] = next((back[j] for d in range(16) for j in (k - d, k + d) if 0 <= j < 16 and back[j] is not None), np.zeros((8, 3), int))
     return usual, front, back
@@ -666,7 +688,7 @@ def main():
     e = rygar_emu.Rygar(sys.argv[1])
     gpal = global_bobs(e)
     temple = temple_colours(e)
-    out, hud, prev = [], [], []
+    out, hud, prev, skies = [], [], [], []
     top, bot = TOP, BOT
     yy = np.arange(224)
     for r in range(30):
@@ -675,6 +697,10 @@ def main():
         n_rows = len({tuple(front[k].ravel()) for k in range(16)})
         print('set %2d: %d unique fg rows, fixed %s' % (
             r, n_rows, ' '.join('#%x%x%x' % tuple(c) for c in usual[:6 if r not in WALLS and r not in (27, 29) else 7])), flush=True)
+        if r in SKY:
+            e.restore(S[len(S) // 2])
+            for k, two in enumerate(sky_rows(r, layers(e, False)[0][256], int(e.scroll[5]))): back[k][6:] = two
+            skies.append(r)
         out.append(np.vstack([usual, front.reshape(-1, 3)] + back))
         if len(sys.argv) > 3 and len(S) > 3:
             e.restore(S[len(S) * 2 // 3])
@@ -699,7 +725,7 @@ def main():
     h = fit(*count(np.concatenate(hud)), 16, [(0, 0, 0)])
     w = lambda c: b''.join(int(x[0] << 8 | x[1] << 4 | x[2]).to_bytes(2, 'big') for x in np.clip(c, 0, 15))
     with open(sys.argv[2], 'wb') as f:
-        f.write(b''.join(w(x) for x in out) + w(h))
+        f.write(b''.join(w(x) for x in out) + w(h) + b''.join(x.to_bytes(2, 'big') for x in skies + [0xffff]))
     if prev:
         from PIL import Image
         while len(prev) % 4: prev.append(prev[-1] * 0)

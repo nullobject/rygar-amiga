@@ -277,8 +277,16 @@ static const u32 *fg_colours(u16 row, u16 colour) {
  * where the background is empty and nothing else, see draw_sun */
 static u8 sunny;
 
+/* Rounds with a graded sky (tools/palettes.py's SKY): pens 6 and 7 are the sky's alone. A row starts in one and
+ * ends in the other, mixed in a 4x4 pattern with more of the second every 4 lines, and its colours make the
+ * row after it start in that pen: plane 0 of a tile's 16 lines of sky in an even row, the other way in an odd one */
+extern const u32 sky_sets;
+static u8 sky;
+static const u16 sky_mix[16] = {0x8888, 0x0000, 0x2222, 0x0000, 0xaaaa, 0x4444, 0xaaaa, 0x1111, 0xeeee, 0x5555, 0xbbbb, 0x5555, 0xffff, 0xdddd, 0xffff, 0x7777};
+
 static u32 bg_pen(u16 row, u16 colour) {
-  return spread(nearest(colour, pens_bg + row * 8, sunny ? 7 : 8));
+  if (sky && colour == pal0[0x100]) return spread(6);
+  return spread(nearest(colour, pens_bg + row * 8, sky ? 6 : sunny ? 7 : 8));
 }
 
 static const u32 *bg_colours(u16 row, u16 colour) {
@@ -331,7 +339,7 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
   l->key[h] = key;
   l->slot[h] = d - pool_start;
   if (!y) {                             /* a blank one needs just one colour */
-    u16 *w = (u16 *)d, pen = !l->bg ? 0 : sunny ? 7 : nearest(pal0[0x100], pens_bg + row * 8, 8);
+    u16 *w = (u16 *)d, pen = !l->bg ? 0 : sky ? 6 : sunny ? 7 : nearest(pal0[0x100], pens_bg + row * 8, 8);
     u16 p0 = pen & 1 ? 0xffff : 0, p1 = pen & 2 ? 0xffff : 0, p2 = pen & 4 ? 0xffff : 0;
     for (y = 16; y; y--) { *w++ = p0; *w++ = p1; *w++ = p2; }
   } else {
@@ -343,6 +351,11 @@ static NOINLINE const u16 *new_tile(layer *l, u16 row, u16 key, u16 attr, u16 h)
       d += 6;
       s += y == 7 ? 36 : 4;
     }
+  }
+  if (l->bg && sky) {                   /* the sky's pattern, where pens 6 and 7 are */
+    u16 *w = (u16 *)(pool_start + l->slot[h]), flip = row & 1 ? 0xffff : 0;
+    const u16 *q = sky_mix;
+    for (y = 16; y; y--, w += 3) { u16 m = w[1] & w[2]; w[0] = (w[0] & ~m) | (m & (*q++ ^ flip)); }
   }
   return (const u16 *)(pool_start + l->slot[h]);
 }
@@ -579,7 +592,8 @@ static SMALL void fill_blank(layer *l, s16 c0) {
      * row 15 wraps past RING so draw_cell() handles its 17 columns */
     u16 r, k;
     d += c0 * 2;
-    for (r = 0; r < 15; r++, d += 16 * LINE) {
+    if (sky) for (r = 0; r < 15; r++) for (k = 0; k < 17; k++) draw_cell(l, (r << 5) | ((c0 + k) & 31), c0 + k); /* patterned */
+    else for (r = 0; r < 15; r++, d += 16 * LINE) {
       u16 pen = sunny ? 7 : nearest(pal0[0x100], pens_bg + r * 8, 8);
       for (k = 0; k < 3; k++) {
         WAIT_BLIT();
@@ -1899,6 +1913,7 @@ static SMALL void change_set(s16 n) {
   u32 *m = fg_moves[0];
   set = n;
   sunny = n == 28 || (n < 27 && (n & 3) == 3);
+  sky = sky_sets >> n & 1;
   if (n == 28) for (i = 0x300; i < 0x310; i++) pal0[i] = 0; /* demo's BG palette is blacked out only as the curtain opens */
   pens_bob = p = pens;
   near_pens = 0;
