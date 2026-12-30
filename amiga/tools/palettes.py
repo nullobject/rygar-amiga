@@ -64,20 +64,22 @@ TEMPLE_FLEX_WT = .03                # keep per-row flex pen from striping temple
 
 def flat_pens(cols, pens, bob):
     """pens (from 0) for the 16 colours of an arcade palette, as main.c's flat_pens() has them: the
-    nearest one or, about halfway to another, whichever keeps successive shades on different pens. Scenery keeps
-    off a pen much redder than the colour is, or brown rock and brick come out red"""
+    nearest one or, about halfway to another, whichever keeps successive shades on different pens
+    (scenery's greens and blues among themselves, and its browns: a bush's shadow is not the trunk's neighbour). Scenery keeps
+    off a red pen much redder than the colour is, or brown rock and brick come out red"""
     cols, pens = np.asarray(cols).astype(int), np.asarray(pens).astype(int)
     m = M.astype(int)
     c, p = cols @ m, pens @ m
     d = ((c[:, None] - p[None]) ** 2).sum(2)
-    red = np.maximum(p[None, :, 1] - c[:, None, 1] - 6, 0) * (not bob) * cols.any(1)[:, None]
+    red = np.maximum(p[None, :, 1] - np.maximum(c[:, None, 1] + 6, 6), 0) * (not bob) * cols.any(1)[:, None]
     d = d + np.minimum(6 * red * red, 30000)
     out = d.argmin(1)
-    order = [i for i in np.argsort(-c[:, 0], kind='stable') if i and cols[i].any()]
+    cools = (not bob) & ((cols[:, 1] > cols[:, 0] + 1) | (cols[:, 2] > cols[:, 0] + 1))
+    order = [i for i in np.argsort(-c[:, 0] - 256 * cools, kind='stable') if i and cols[i].any()]
     shades = []                         # lightest first: colour, [(pen, what it costs)]
     for i in order:
         a = out[i]
-        cool = not bob and (cols[i, 1] > cols[i, 0] + 1 or cols[i, 2] > cols[i, 0] + 1)
+        cool = cools[i]
         far_l, far_hue = (44, 42) if bob else (38, 1e9) if cool else (26, 36)
         dl, hue = np.abs(p[a, 0] - p[:, 0]), np.abs(p[a, 1:] - p[:, 1:]).sum(1)
         dm = ((c[i] - ((p[a] + p) >> 1)) ** 2).sum(1)
@@ -87,7 +89,7 @@ def flat_pens(cols, pens, bob):
     if not shades: return out
     cost, came = [x for _, x in shades[0][1]], []
     for (h, was), (i, now) in zip(shades, shades[1:]):
-        gap = 6 * min(((c[h] - c[i]) ** 2).sum(), 300)
+        gap = 6 * min(((c[h] - c[i]) ** 2).sum(), 300) * (cools[h] == cools[i])
         v = np.array([[x + (gap if q == o else 2 * gap if p[q, 0] > p[o, 0] + 2 else 0) for x, (o, _) in zip(cost, was)]
                       for q, _ in now])
         came.append(v.argmin(1))

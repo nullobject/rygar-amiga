@@ -143,20 +143,24 @@ static u16 nearest(u16 c, const u16 *pens, u16 n) {
  * a pen much redder than the colour is, or brown rock and brick come out red. tools/palettes.py's flat_pens()
  * is the same */
 #define RED 6 /* how much redder (in m) a scenery pen may be for free */
+#define RED_PEN 6 /* and no pen this little red counts: browns and darks, which the bushes' shadows need */
 static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
-  static struct shade { s16 l, m, y; u16 more; u8 i, pen[2], from; } s[15];
+  static struct shade { s16 l, m, y, key; u16 more; u8 i, pen[2], from; } s[15];
   struct shade *e = s, *w;
   u32 cost[2];
-  u16 i, k, z, o;
+  u16 i, k, z, o, cool;
   for (i = 1; i < 16; i++) {
     u16 c = p[i], a = nearest(c, own, 7), b = a, d0 = near_d, best = 65535;
     const s16 *pa = near_at + a + a + a, *q = near_at;
-    s16 l = near_l, m = near_m, y = near_y, d;
+    s16 l = near_l, m = near_m, y = near_y, d, lim, key;
     out[i] = a;
     if (!c) continue;
-    if (!is_bob && pa[1] - m > RED) {
+    cool = !is_bob && ((c >> 4 & 15) > (c >> 8) + 1 || (c & 15) > (c >> 8) + 1);
+    key = cool ? l + 256 : l; /* scenery's greens and blues first, then its browns: each among themselves */
+    lim = m + RED; if (lim < RED_PEN) lim = RED_PEN;
+    if (!is_bob && pa[1] > lim) {
       for (k = 0, d0 = 65535; k < 7; k++, q += 3) {
-        s16 ex = q[1] - m - RED;
+        s16 ex = q[1] - lim;
         u16 sum = 0;
         if (ex > 0) {
           sum = (u16)(ex * ex);
@@ -173,13 +177,12 @@ static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
       out[i] = b = a; pa = near_at + a + a + a; q = near_at;
     }
     if (d0) {
-      u16 cool = !is_bob && ((c >> 4 & 15) > (c >> 8) + 1 || (c & 15) > (c >> 8) + 1);
       s16 far_l = is_bob ? 44 : cool ? 38 : 26, far_hue = is_bob ? 42 : cool ? 0x7fff : 36;
       for (k = 0; k < 7; k++, q += 3) {
         s16 dl = pa[0] - q[0], cm = pa[1] - q[1], cy = pa[2] - q[2];
         u16 dm;
         if (dl < 0) dl = -dl;
-        if (!dl || dl > far_l || (!is_bob && q[1] - m > RED)) continue;
+        if (!dl || dl > far_l || (!is_bob && q[1] > lim)) continue;
         if (cm < 0) cm = -cm;
         if (cy < 0) cy = -cy;
         if (cm + cy > far_hue) continue;
@@ -189,8 +192,8 @@ static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
         if ((u16)(dm + dm) < d0 && dm < best) { best = dm; b = k; }
       }
     }
-    for (w = e++; w > s && w[-1].l < l; w--) *w = w[-1]; /* lightest first */
-    w->l = l; w->m = m; w->y = y; w->i = i; w->pen[0] = a; w->pen[1] = b;
+    for (w = e++; w > s && w[-1].key < key; w--) *w = w[-1]; /* lightest first */
+    w->key = key; w->l = l; w->m = m; w->y = y; w->i = i; w->pen[0] = a; w->pen[1] = b;
     q = near_at + b + b + b;
     d = l - q[0]; k = (u16)(d * d);
     d = m - q[1]; k += (u16)(d * d);
@@ -208,6 +211,7 @@ static SMALL void flat_pens(const u16 *p, const u16 *own, u16 is_bob, u8 *out) {
     d = w[-1].m - w->m; gap += (u16)(d * d);
     d = w[-1].y - w->y; gap += (u16)(d * d);
     if (gap > 300) gap = 300;
+    if ((w[-1].key ^ w->key) & 256) gap = 0;
     gap = gap + gap + gap; gap += gap;
     w->from = 0;
     now[1] = NEVER;
