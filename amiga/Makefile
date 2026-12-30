@@ -150,6 +150,15 @@ check-builds:
 	@if command -v vc > /dev/null; then $(MAKE) GCC= adf; fi
 	$(MAKE) all
 
+BENCH_ROUNDS ?= 0 4 8
+BENCH_STOP ?= 2000
+BENCH_SECONDS ?= 180
+
+# Headless FS-UAE 1 MB Chip-only A500 benchmark & performance regression gate (needs fs-uae, socat, KICK13).
+bench: build/rygar.bin build/sound_chip.bin
+	KICK13="$(KICK13)" $(PY) tools/bench.py build/bench.txt --stop-at $(BENCH_STOP) --seconds $(BENCH_SECONDS) \
+		--min-pictures $(BENCH_STOP) --max-lines 520 --min-in-time 82 $(BENCH_ROUNDS)
+
 check-all: check check-fuzz check-builds
 
 # Leaves ../out, with the samples that take minutes to make.
@@ -169,8 +178,9 @@ help:
 	@echo "  check-engine Check options, story/stage transitions, sound RAM integrity, Paula playback, HUD, pools, continue, sun"
 	@echo "  check-fuzz   Quick lockstep fuzz smoke test across gameplay rounds and whole games"
 	@echo "  check-builds Compile optional build matrix (-DSHOW_RATE=2, -DBENCH, -DBENCH=2, and vbcc if installed)"
+	@echo "  bench        Run headless FS-UAE 1 MB Chip-only A500 benchmark & performance regression gate"
 	@echo "  check-all    Run check, check-fuzz, and check-builds"
 	@echo "  clean        Remove what was built, but not the samples in ../out (the next build takes 2 minutes)"
 	@echo "Compiler: $(or $(GCC),vbcc). GCC=/path/to/m68k-amigaos-gcc chooses another, GCC= (empty) is vbcc"
 
-.PHONY: all run adf run-adf atlas check check-game check-sound check-input check-engine check-fuzz check-builds check-all clean help FORCE
+.PHONY: all run adf run-adf atlas check check-game check-sound check-input check-engine check-fuzz check-builds bench check-all clean help FORCE
