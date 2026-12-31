@@ -1877,6 +1877,9 @@ static SMALL u16 brightness(const u8 *p) {
   return n;
 }
 
+/* the round of the player whose turn it is: C032 points into that player's block */
+static NOINLINE u8 round_now(void) { return *Z80((Z80(0xc032)[0] | Z80(0xc032)[1] << 8) + 0x36); }
+
 static SMALL void follow_fade(s16 want) {
   static u8 was_game, was_story;
   const u8 *table = (const u8 *)BANKED + 0x6800, *p;
@@ -1909,7 +1912,7 @@ static SMALL void follow_fade(s16 want) {
   }
   i = 0x449;
   if (game) {                           /* the game's own table of what is behind it all */
-    p = Z80(0x5531 + 2 * *Z80((Z80(0xc032)[0] | Z80(0xc032)[1] << 8) + 0x36));
+    p = Z80(0x5531 + 2 * round_now());
     i = p[1] << 4 | (p[0] & 15);
   }
   if (i != pal0[0x100]) {
@@ -2093,7 +2096,7 @@ static void draw(void) {
   u16 redraw = 0, recolour;
   static u8 was_hidden, postponed;
   u8 first;
-  s16 want = *Z80(0xc029) & 1 ? *Z80(0xc104) : 27;
+  s16 want = *Z80(0xc029) & 1 ? round_now() : 27;
   if (want > 27) want = 26;
   if (set != 29 && noverlay >= 60 && empty(FG_RAM)) want = 27; /* the title and the scores after a game */
   if (want == 27 && !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM)) want = 29; /* the story */
@@ -2189,6 +2192,7 @@ SMALL int main(void) {
   fade_level = 16; set = -1;            /* no variable has a value from the start: they are not on the disk */
   for (w = (u32 *)WORK; w < (u32 *)VARS; ) *w++ = 0;
   for (i = 0; i < 1024; i++, p += 2) pal0[i] = p[1] << 4 | (p[0] & 15);
+  pal0[0x177] = 0xe00;                  /* PLAYER 1 in the HUD: the arcade pulses it, from the table's near-black to red */
   p = (const u8 *)BANKED + 0x6c00;
   for (i = 0; i < 1024; i++) ((u8 *)pal_shadow)[i] = p[i];
   for (i = 0; i < 1024; i++) {
