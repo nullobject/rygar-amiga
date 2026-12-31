@@ -8,9 +8,9 @@ usage: bench.py out.txt [--seconds N] [--stop-at N] [--compare old.txt] [--pictu
 
 Rounds count from 0. out.txt gets a line for each picture: round, picture, raster lines for the game, raster lines
 for the drawing, sprites, a sum of the sprite list, lines for each part of the drawing, frames it stayed on the
-screen, and 1 if it is of the game being played: not a round being put up, a fade or a screen with much text
-(with --pictures a sum of the picture instead). The line "in play" counts only those. With --compare the same is
-printed for old.txt, and only pictures with the same sprites in both count.
+screen, and 1 if it is of the game being played: not scenery being put up or coloured again, a fade or a screen
+with much text (with --pictures a sum of the picture instead). The line "in play" counts only those. With --compare
+the same is printed for old.txt, and only pictures with the same sprites in both count.
 
 With --pictures the program makes a sum of all that each picture shows, and of the game's work memory, instead of
 the times: that takes several frames a picture, so play for some 240 seconds to get to the crowds. With --compare
@@ -111,7 +111,7 @@ def show(name, rows):
 
 
 def show_play(name, rows):
-    """the pictures that the program marks as play: no round being put up, no fade, not much text"""
+    """the pictures that the program marks as play: no scenery put up or coloured again, no fade, not much text"""
     f = [x[9] for x in rows if len(x) > 10 and x[10] and x[9]]
     if f: print('%-26s %5d pictures: %s; %d frames lost' % (name, len(f), frames(f), sum(f) - 2 * len(f)))
 

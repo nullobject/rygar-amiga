@@ -2167,8 +2167,9 @@ static void draw(void) {
 #if BENCH > 1
   picture_sum();
 #elif defined(BENCH)
-  /* for tools/bench.py: a picture of the game being played, not of a round being put up, a fade or much text */
-  bench_picture = playing && !(*Z80(0xc02e) & 0x20) && !redraw && !jump && !first && !fade_in && !curtain && noverlay < 20;
+  /* for tools/bench.py: a picture of the game being played, not of scenery being put up or coloured again, a fade
+   * or much text */
+  bench_picture = playing && !(*Z80(0xc02e) & 0x20) && !redraw && !recolour && again > again_end && !jump && !first && !fade_in && !curtain && noverlay < 20;
 #endif
   if (first) { BENCH_TO(bench_draw); return; }
   draw_part(&fg, 6);
