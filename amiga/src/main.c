@@ -97,6 +97,7 @@ static u32 overlay_rows;         /* rows of text to look through again */
  * the processor waits for it, because then it would just be in the way */
 #define NASTY(on) (REG(0x96) = (on) ? 0x8400 : 0x0400)
 #define WAIT_BLIT() do { NASTY(1); blitter_done(); NASTY(0); } while (0)
+static void wait_blit(void);      /* the same, where a call's time does not count: that is much smaller */
 #define BACK(a) (back ? (a)[1] : (a)[0]) /* without the multiplication of a[back] */
 #define RECT(a, n) ((rect *)((u8 *)(a) + MULU(n, sizeof(rect))))
 
@@ -317,7 +318,7 @@ static u32 eight_flipped(const u8 *s, const u32 *t) {
 static SMALL void flush_tiles(void) {
   u16 i;
   u32 *f = (u32 *)fg.key, *b = (u32 *)bg.key;
-  WAIT_BLIT();                          /* a blit may still read what goes: the processor no longer waits by itself */
+  wait_blit();                          /* a blit may still read what goes: the processor no longer waits by itself */
   for (i = 512; i; i--) { *f++ = 0xffffffffUL; *b++ = 0xffffffffUL; }
   pool = pool_start;
 }
@@ -438,19 +439,19 @@ static void draw_column(layer *l, s16 c) {
     HW;
     u16 base_off = wrap(c * 2), rows = DIVU(RING - base_off + ROW - 1, ROW);
     const u8 *s = l->buf[l->nbuf - 1];
-    WAIT_BLIT();
+    wait_blit();
     HP(0x40) = 0x09f00000UL;
     HP(0x44) = 0xffffffffUL;
     HP(0x64) = (u32)(ROW - 2) << 16 | (ROW - 2);
     for (i = 0; i < l->nbuf - 1; i++) {
       u16 off = base_off;
-      WAIT_BLIT();
+      wait_blit();
       HP(0x50) = (u32)(s + off);
       HP(0x54) = (u32)(l->buf[i] + off);
       HR(0x58) = rows << 6 | 1;
       if (rows == 768) continue;
       off += rows * ROW - RING;
-      WAIT_BLIT();
+      wait_blit();
       HP(0x50) = (u32)(s + off);
       HP(0x54) = (u32)(l->buf[i] + off);
       HR(0x58) = (768 - rows) << 6 | 1;
@@ -580,7 +581,7 @@ static SMALL void fill_blank(layer *l, s16 c0) {
   if (!l->bg) {
     u16 i, n = fade_in == HIDDEN || unseen ? 1 : l->nbuf;
     for (i = 0; i < n; i++) {
-      WAIT_BLIT();
+      wait_blit();
       HP(0x40) = 0x01000000UL;
       HR(0x66) = 0;
       HP(0x54) = (u32)l->buf[l->nbuf - 1 - i];
@@ -596,7 +597,7 @@ static SMALL void fill_blank(layer *l, s16 c0) {
     else for (r = 0; r < 15; r++, d += 16 * LINE) {
       u16 pen = sunny ? 7 : nearest(pal0[0x100], pens_bg + r * 8, 8);
       for (k = 0; k < 3; k++) {
-        WAIT_BLIT();
+        wait_blit();
         HP(0x40) = pen >> k & 1 ? 0x01ff0000UL : 0x01000000UL;
         HR(0x66) = LINE - 34;
         HP(0x54) = (u32)(d + MULU(k, ROW));
@@ -837,7 +838,7 @@ static void sun_plane(void) {
       left = d + (n - 1) * LINE + SUN_WORDS * 2;
       if (left > SUN_RING) over = left - SUN_RING;
     }
-    WAIT_BLIT();
+    wait_blit();
     HR(0x40) = sun_shift << 12 | 0x0f2e;
     HR(0x42) = 0;
     HP(0x44) = 0xffffffffUL;
@@ -855,7 +856,7 @@ static void sun_plane(void) {
     d += n * LINE; if (d >= SUN_RING) d -= SUN_RING;
   }
   if (over) {
-    WAIT_BLIT();
+    wait_blit();
     for (n = 0; n < over; n += 2) *(u16 *)(to + n) = *(u16 *)(to + SUN_RING + n);
   }
 }
@@ -885,7 +886,7 @@ static void draw_sun(void) {
     for (lines = SUN_LINES; lines; lines -= n) {
       n = lines;
       for (k = 0; k < 3; k++) if (off[k] > RING - SUN_RING) { u16 left = lines_left(off[k], RING); if (n > left) n = left; }
-      WAIT_BLIT();
+      wait_blit();
       HP(0x40) = 0x0f800000UL;
       HP(0x44) = 0xffffffffUL;
       HR(0x60) = LINE - SUN_WORDS * 2; HR(0x62) = LINE - SUN_WORDS * 2; HR(0x64) = LINE - SUN_WORDS * 2;
@@ -897,7 +898,7 @@ static void draw_sun(void) {
       HR(0x58) = n << 6 | SUN_WORDS;
       m += n * (SUN_WORDS * 2);
       for (k = 0; k < 3; k++) { off[k] += n * LINE; if (off[k] >= RING) off[k] -= RING; }
-      WAIT_BLIT();
+      wait_blit();
       seen |= !(HR(2) & 0x2000);        /* the blitter wrote something else than zeros */
     }
     mask_seen = seen;
@@ -918,7 +919,7 @@ static void draw_sun(void) {
       if (n > rows) n = rows;
       left = DIVU(SUN_RING - k + ROW - 1, ROW);
       if (n > left) n = left;
-      WAIT_BLIT();
+      wait_blit();
       HP(0x40) = 0x09f00000UL;
       HP(0x44) = 0xffffffffUL;
       HR(0x64) = ROW - 2; HR(0x66) = ROW - 2;
@@ -958,7 +959,7 @@ static u16 pair_lines[2][4];
 
 SMALL void flush_bobs(void) {
   u16 i;
-  WAIT_BLIT();                          /* as in flush_tiles() */
+  wait_blit();                          /* as in flush_tiles() */
   for (i = 0; i < 4; i++) pair_has[0][i] = pair_has[1][i] = 0;
   for (i = 0; i < 28; i++) strip[i] = 0;
   for (i = 0; i < NBOB; i++) bob_key[i] = 0;
@@ -1162,7 +1163,7 @@ static NOINLINE void draw_image(const u8 *src, u16 sh, u16 half, u16 words, u16 
   for (;;) {
     u8 *d = to + off;
     u16 to_mod = ROW - words * 2, mod = bpr - words * 2;
-    WAIT_BLIT();
+    wait_blit();
     HR(0x40) = shift | 0x0fca;
     HR(0x42) = shift;
     HP(0x44) = 0xffff0000UL | lwm;
@@ -2046,7 +2047,7 @@ static u16 sum_words(u16 sum, const u8 *base, u32 off, u16 ring, u16 n) {
 static void picture_sum(void) {
   u16 sum = 0, i, y, k;
   const u16 *c;
-  WAIT_BLIT();                          /* the last sprite may still be on its way */
+  wait_blit();                          /* the last sprite may still be on its way */
   for (i = 0; i < 2; i++) {
     const layer *l = i ? &bg : &fg;
     u16 fine = l->x & 15;
