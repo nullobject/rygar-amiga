@@ -997,23 +997,38 @@ static void all_pairs(u32 *d, const u32 *t) {
   for (h = 0; h < 16; h++) { u32 v = t[h] << 1; for (l = 0; l < 16; l++) *d++ = v | t[l]; }
 }
 
-static RARE const u32 *spr_pairs(u16 colour) {
-  u8 tag = (u8)(colour + 1), own[16];
-  u16 i, h, l;
+/* The pens of a sprite colour's 15, as soft_mix() gives them: finding them takes longer than a picture, so they
+ * are kept for as long as the round's pens stay, and found ahead of time, a step at a time (see ahead()).
+ * mix_at[colour] is the next step, 16 when it is done: the first is the pens by themselves, then the mix of each */
+static u8 mix[16][16], mix_at[16];
+
+static SMALL void mix_step(u16 colour) {
   const u16 *p = pal0 + colour * 16;
+  u8 *m = mix[colour], h = mix_at[colour]++, v;
+  if (!h) {
+    flat_pens(p, pens_bob, 1, m);
+    for (h = 1; h < 16; h++) m[h] |= m[h] << 4;
+    return;
+  }
+  v = soft_mix(p[h]);
+  if (v != 0xff) m[h] = v;
+}
+
+static RARE const u32 *spr_pairs(u16 colour) {
+  u8 tag = (u8)(colour + 1);
+  u16 i, h, l;
+  const u8 *m = mix[colour];
   u32 *d, *e, ta[16], tb[16];
   for (i = 0; i < NSPR; i++) if (spr_tag[i] == tag) return spr_pair[i];
   i = spr_next;
   if (++spr_next == NSPR) spr_next = 0;
   spr_tag[i] = tag;
   d = spr_pair[i]; e = d + 256;
-  flat_pens(p, pens_bob, 1, own);
+  while (mix_at[colour] < 16) mix_step(colour);
   ta[0] = tb[0] = 0;
   for (h = 1; h < 16; h++) {
-    u8 mix = soft_mix(p[h]);
-    if (mix == 0xff) mix = own[h] | own[h] << 4;
-    ta[h] = pen_tab[(mix & 15) + 1 + 8];  /* plane 3: the mask */
-    tb[h] = pen_tab[(mix >> 4) + 1 + 8];
+    ta[h] = pen_tab[(m[h] & 15) + 1 + 8];  /* plane 3: the mask */
+    tb[h] = pen_tab[(m[h] >> 4) + 1 + 8];
   }
   for (h = 0; h < 16; h++) {
     u32 va = ta[h] << 1, vb = tb[h] << 1;
@@ -1945,6 +1960,7 @@ static SMALL void change_set(s16 n) {
   }
   for (i = 0; i < 16; i++) tab_ok[K_TEXT][i] = 0;
   for (i = 0; i < NSPR; i++) spr_tag[i] = 0;
+  for (i = 0; i < 16; i++) mix_at[i] = 0;
   for (i = 0; i < NTEXT; i++) text_tag[i] = 0;
   for (k = 0; k < 16; k++) for (i = 0; i < 16; i++) tab_bg_ok[k][i] = tab_fg_ok[k][i] = 0;
   for (k = 0, q = pens_fg; k < 16; k++) for (i = 0; i < 7; i++) *m++ = (u32)(0x182 + i * 2) << 16 | *q++;
@@ -1957,6 +1973,19 @@ static SMALL void change_set(s16 n) {
 static u16 spare(void) {
   u16 gone = vblanks - flip;
   return !gone || (gone == 1 && (REG(0x04) & 1 ? 256 : 0) + (REG(0x06) >> 8) < 210);
+}
+
+/* A step of what can be done ahead of the pictures that need it: a tile of the columns that come into view next
+ * or, when those are all there, such a column; then the sprites' colours. Returns if there was one */
+static u16 ahead(u16 big) {
+  u16 seen = converted, c;
+  prepare(&fg, 1);
+  prepare(&bg, 1);
+  if (converted != seen || draw_ahead(&fg) || draw_ahead(&bg)) return 1;
+  for (c = 0; c < 16 && mix_at[c] == 16; c++) ;
+  if (c == 16 || (!big && !mix_at[c])) return 0; /* a colour's first step takes most of a frame */
+  mix_step(c);
+  return 1;
 }
 
 SMALL u16 empty(const u8 *layer) {
@@ -2019,7 +2048,7 @@ static void picture_sum(void) {
 #endif
 
 static void draw(void) {
-  u16 seen, jump = new_scenery();
+  u16 jump = new_scenery();
   static s32 last_x;
   static s16 last_y;
   u8 playing = *Z80(0xc029) & 1 && set >= 0 && !text_hides;
@@ -2106,15 +2135,8 @@ static void draw(void) {
   LAP();
   BENCH_TO(bench_draw);
   /* more in the time that is left; when there is none only in every other picture */
-  if (phase & 1 || spare()) do {
-    seen = converted;
-    prepare(&fg, 1);
-    prepare(&bg, 1);
-    if (converted == seen) {            /* all are there: the columns themselves */
-      if (spare() && !draw_ahead(&fg)) draw_ahead(&bg);
-      break;
-    }
-  } while (spare());
+  if (phase & 1 && !spare()) { prepare(&fg, 1); prepare(&bg, 1); }
+  while (spare() && ahead(1)) ;
 }
 
 SMALL int main(void) {
@@ -2209,7 +2231,9 @@ SMALL int main(void) {
 #endif
     BENCH_TO(bench_game);
     LOOP_LAP();
-    while (vblanks == flip) ; /* the last picture is up, the other buffer free */
+    /* until the last picture is up and the other buffer free: more of what the next ones need, while a step of
+     * it still ends in this frame */
+    while (vblanks == flip) if ((REG(0x04) & 1 ? 256 : 0) + (REG(0x06) >> 8) < 250) ahead(0);
     LOOP_LAP();
     BENCH_FROM();
     draw();
