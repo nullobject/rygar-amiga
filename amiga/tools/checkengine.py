@@ -419,6 +419,37 @@ def check_bg_fill_blank(romdir):
     print('bg fill_blank: Stage 1 sky after attract demo clean (the two pens of its row across c<40 and c>=40)')
 
 
+def check_player_colours(romdir):
+    """Verify the HUD's PLAYER 1 shows during play, and that player 2 plays in the colours of their own round."""
+    s = sim.Sim(romdir)
+    while s.pictures < 40: s.run(1)
+    playing = lambda: (s.z80(0xc029)[0] & 1) and sum(1 for b in s.z80(0xd800, 512) if b) > 100
+    turn = lambda: int.from_bytes(s.z80(0xc030, 2), 'little')      # the block of the player whose turn it is
+    for f in range(400):                    # a game for two, and the second push skips the story
+        if f in (0, 100): s.send_key(0x02, True)
+        if f in (4, 104): s.send_key(0x02, False)
+        s.run(1)
+        if f > 104 and playing(): break
+    assert playing() and turn() == 0xc09e, 'no game for two players'
+    s.run(150)
+    name = s.picture()[10:18, 16:72].astype(int)
+    red = int(((name[..., 0] > 150) & (name[..., 1] < 80) & (name[..., 2] < 80)).sum())
+    assert red > 50, f'PLAYER 1 in the HUD does not show ({red} red pixels)'
+    s.joy = 2                               # player 1 walks on until something gets them
+    for f in range(2000):
+        s.run(1)
+        if turn() == 0xc18e: break
+    assert turn() == 0xc18e, "player 2's turn did not come"
+    s.joy = 0
+    z80_write(s, 0xc104, 4)                 # as if player 1 had got to round 5
+    s.run(300)
+    assert turn() == 0xc18e and s.z80(0xc1f4)[0] == 0, "player 2's turn was over too soon"
+    if '_set' in s.sym:
+        got = s.mem.r16(s.sym['_set'])
+        assert got == 0, f'player 2 is in round 1 but drawn in the colours of set {got}'
+    print('players: PLAYER 1 shows in the HUD (%d red pixels), player 2 has the colours of their own round' % red)
+
+
 def main():
     romdir = sys.argv[1]
     check_options(romdir)
@@ -429,6 +460,7 @@ def main():
     check_pool_flushes(romdir)
     check_continue_and_sun(romdir)
     check_bg_fill_blank(romdir)
+    check_player_colours(romdir)
 
 
 if __name__ == '__main__': main()
