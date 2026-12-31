@@ -233,7 +233,7 @@ def check_palettes_roundtrip():
     with open(BUILD + '/palettes.bin', 'rb') as f: b = f.read()
     with open(BUILD + '/palettes.c') as f: t = f.read()
     arr = lambda name: [int(x) for x in re.search(r'\b%s\[\] = \{(.*?)\};' % name, t, re.S)[1].split(',')]
-    set_bob, fg_last, set_rows, rows, hud_pens = arr('set_bob'), arr('fg_last'), arr('set_rows'), arr('rows'), arr('hud_pens')
+    set_bob, fg_last, set_rows, rows, hud_pens = arr('set_bob'), arr('fg_last'), arr('set_rows'), arr('bg_rows'), arr('hud_pens')
     w = [b[i] << 8 | b[i + 1] for i in range(0, len(b), 2)]
     SETS, SET = 30, 7 + 16 * 7 + 16 * 8
     assert hud_pens == w[SETS * SET:][:16], 'hud_pens mismatch'

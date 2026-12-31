@@ -214,12 +214,15 @@ def c_labels(src):
     again, as make does but to assembly with line numbers"""
     top, o = os.path.join(HERE, '..'), 'build/' + os.path.basename(src)[:-1] + 'o'
     cmd = next(l for l in subprocess.check_output(['make', '-s', '-n', '-W', src, o] + defs(), cwd=top, text=True).split('\n') if l[:3] == 'vc ')
-    with tempfile.TemporaryDirectory() as d:
-        a = cmd.split(); a[a.index('-c')] = '-S'; a[a.index('-o') + 1] = d + '/a.s'
+    text = re.sub(r'#include "(draw/\w+\.c)"\n', lambda m: open(os.path.join(top, 'src', m[1])).read(), open(os.path.join(top, src)).read())
+    with tempfile.TemporaryDirectory() as d:       # as one file, or a line's number would not say which it is in
+        flat = d + '/' + os.path.basename(src)
+        with open(flat, 'w') as f: f.write(text)
+        a = [flat if x == src else x for x in cmd.split()]; a[a.index('-c')] = '-S'; a[a.index('-o') + 1] = d + '/a.s'
         subprocess.check_call(a + ['-g'], cwd=top)
         asm = open(d + '/a.s').read().split('\n')
     starts = []
-    for i, l in enumerate(open(os.path.join(top, src)), 1):
+    for i, l in enumerate(text.split('\n'), 1):
         m = re.match(r'(?!return|else)[a-z_][\w *]*?(\w+)\([^;]*\{', l)
         if m: starts.append((i, m[1]))
     out, wait = {}, []

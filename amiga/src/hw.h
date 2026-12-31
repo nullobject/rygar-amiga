@@ -78,6 +78,17 @@ static INLINE void movep(u32 v, u8 *to) { __asm__ volatile ("movep%.l %0,%1@(0)"
 #define INPUTS Z80(0xf800)
 #define SCROLL Z80(0xf810)
 
+/* The arcade program's variables. The two players' are in a block each, 1's from C09E and 2's from C18E on: what is
+ * called _1P is player 1's, also while player 2 plays */
+#define IN_GAME (*Z80(0xc029) & 1) /* the demo counts too */
+#define IN_DEMO (*Z80(0xc02e) & 0x20)
+#define CREDITS (*Z80(0xc03a))
+#define PLAYER_AT (Z80(0xc032)[0] | Z80(0xc032)[1] << 8) /* 30 bytes into the block of the player whose turn it is */
+#define LIVES_1P (*Z80(0xc0a0))
+#define POWERS_1P (*Z80(0xc0ee))      /* bit 2: nothing can hurt */
+#define ROUND_1P (*Z80(0xc104))       /* the first is 0 */
+#define SKY_TABLE 0x5531              /* in ROM: for each round the colour behind it all */
+
 /* start.s, rt.s */
 extern volatile u16 vblanks;
 extern volatile u8 key_down[128];

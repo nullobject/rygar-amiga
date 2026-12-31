@@ -8,7 +8,7 @@ role: 6 steady pens shared by bobs, text and vertical structures (identical in e
 so trunks and temples stay seam-free and bobs never shift colour across rows), plus 1
 scenery-only copper pen per row (for canopy, bushes, water and ground accents).
 
-The scenery-only slot in `usual` duplicates pen 0 so main.c's strict-< nearest() never
+The scenery-only slot in `usual` duplicates pen 0 so draw/colours.c's strict-< nearest() never
 assigns a bob or text pixel to it. Rounds in WALLS and text-only screens use all 7 pens
 as steady pens.
 
@@ -25,7 +25,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
 import rygar_emu
 
-# lightness and two hues, as main.c's nearest() has them
+# lightness and two hues, as draw/colours.c's nearest() has them
 M = np.array([[2., 4, 1], [3, -3, 0], [-1, -2, 3]]).T
 
 
@@ -61,7 +61,7 @@ BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
 
 def sky_rows(r, sky, sy):
     """a graded sky's two pens, 6 and 7, in each of the background's 16 rows. A row starts in one colour and ends
-    in the next, mixed in a 4x4 pattern with more of the second every 4 lines (main.c's new_tile(), and
+    in the next, mixed in a 4x4 pattern with more of the second every 4 lines (draw/layers.c's new_tile(), and
     oscar-amiga's title), and the row after it starts with that in the same pen: so the pens take turns"""
     how, n = SKY[r]
     s = np.array(sky, float)
@@ -88,7 +88,7 @@ TEMPLE_FLEX_WT = .03                # keep per-row flex pen from striping temple
 
 
 def flat_pens(cols, pens, bob):
-    """pens (from 0) for the 16 colours of an arcade palette, as main.c's flat_pens() has them: the
+    """pens (from 0) for the 16 colours of an arcade palette, as draw/colours.c's flat_pens() has them: the
     nearest one or, about halfway to another, whichever keeps successive shades on different pens
     (scenery's greens and blues among themselves, and its browns: a bush's shadow is not the trunk's neighbour). Scenery keeps
     off a red pen much redder than the colour is, or brown rock and brick come out red"""
@@ -140,7 +140,7 @@ MIX_L_SAME, MIX_HUE_SAME = 46, 14   # and two of nearly one hue, a dark and a li
 
 
 def bob_pens(spal, usual):
-    """for the 16 colours of a sprite palette the two pens (from 0) that main.c's spr_pairs() checkers: the
+    """for the 16 colours of a sprite palette the two pens (from 0) that draw/sprites.c's spr_pairs() checkers: the
     same one twice, flat_pens()'s, unless soft_mix() there finds two close pens whose mean is clearly nearer"""
     spal, usual = np.asarray(spal).astype(int), np.asarray(usual).astype(int)
     m = M.astype(int)
@@ -666,7 +666,7 @@ def fit_front(fg_row, bob_pal, txt_all, seam_adj, flat_pairs, gpal, n_fixed, tem
     front = np.zeros((16, 7, 3), int)
     for k in range(16):
         front[k] = np.vstack([fixed, flex[k]]).astype(int) if n_flex else fixed.astype(int)
-    # Duplicate fixed[0] in the scenery-only slot(s) so main.c's strict-< nearest() never picks them for bobs.
+    # Duplicate fixed[0] in the scenery-only slot(s) so draw/colours.c's strict-< nearest() never picks them for bobs.
     usual = np.vstack([fixed] + [fixed[0:1]] * n_flex).astype(int) if n_flex else fixed.astype(int)
     return usual, front
 

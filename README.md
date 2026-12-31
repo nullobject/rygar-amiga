@@ -118,7 +118,7 @@ rapid taps and releases are never dropped.
   - `maps.py`, `mockup.py` — level-stream inspection for all 27 rounds and OCS
     colour-limit picture mockups
 - `amiga/` — the Amiga OCS engine, Paula audio driver, asset generators, and test/benchmark harnesses
-  - `src/main.c`, `src/ui.c`, `src/start.s`, `src/engine.h`, `src/hw.h` —
+  - `src/main.c` (with its parts in `src/draw/`), `src/ui.c`, `src/start.s`, `src/engine.h`, `src/hw.h` —
     bare-metal OCS engine: dual-playfield scrolling rings (`fg` + `bg`),
     16-line copper palette splits, contrast-keeping FG pen choice, soft 2×2 bob mixes, hardware-sprite
     Rygar & Diskarmor shield, sun-round backdrop layer, 16-colour top/bottom
@@ -219,10 +219,10 @@ On the stock A500 across the deterministic 6,000-picture `make bench` gate
 
 | subset | pictures | game | drawing | total (avg) | in time (≤ 626 lines) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| all pictures (rounds 0, 4, 8) | 6,000 | 102 lines | 382 lines | 485 lines | 86% (90% 2-frame) |
-| round 0, crowded (≥ 20 sprites) | 14 | 169 lines | 363 lines | 533 lines | 78% (25.0 fps) |
-| round 4, crowded (≥ 20 sprites) | 327 | 185 lines | 437 lines | 623 lines | 67% (22.0 fps) |
-| round 8, crowded (≥ 20 sprites) | 392 | 224 lines | 430 lines | 654 lines | 57% (21.5 fps) |
+| all pictures (rounds 0, 4, 8) | 6,000 | 102 lines | 353 lines | 455 lines | 90% (93% 2-frame) |
+| round 0, crowded (≥ 20 sprites) | 14 | 173 lines | 313 lines | 486 lines | 100% (25.0 fps) |
+| round 4, crowded (≥ 20 sprites) | 327 | 186 lines | 387 lines | 574 lines | 75% (23.4 fps) |
+| round 8, crowded (≥ 20 sprites) | 392 | 223 lines | 386 lines | 610 lines | 65% (22.7 fps) |
 
 Use `bench.py --compare old.txt` to compare two builds on identical gameplay
 frames, or `bench.py --pictures` (`-DBENCH=2`) to checksum the rendered
@@ -236,11 +236,11 @@ data, playfield rings, copper lists, and tile/bob caches fit inside a fixed
 
 | Chip RAM range | size | contents |
 | --- | ---: | --- |
-| `0x01000`–`0x1FFFF` | 124 KB | 68000 engine, translated Z80 code, palettes & sound tables (~1.1 KB free; tail reused for `text_pair`) |
+| `0x01000`–`0x1FFFF` | 124 KB | 68000 engine, translated Z80 code, palettes & sound tables (~1.6 KB free; tail reused for `text_pair`) |
 | `0x20000`–`0x37FFF` | 96 KB | Banked + fixed Z80 ROMs (unused code ranges overlaid with `sound_chip.bin` waves & samples) |
 | `0x38000`–`0x9FFFF` | 416 KB | Original arcade `char`, `fg`, `bg`, and `spr` graphics ROMs |
 | `0xA0000`–`0xEC7FF` | 306 KB | Dual-playfield rings, copper lists, HUD, sun buffers, tile & bob pools |
-| `0xEC800`–`0xFCFFF` | 66 KB | BSS variables (~0.8 KB free) |
+| `0xEC800`–`0xFCFFF` | 66 KB | BSS variables (~0.6 KB free) |
 | `0xFD000`–`0xFFFFF` | 12 KB | Engine and translated Z80 coroutine stacks |
 
 - **Single-disk bootable floppy (`amiga/build/rygar.adf`):** 637 KB of 880 KB
