@@ -67,6 +67,7 @@ static u8 changed; /* a track has ENDED or RELOAD set */
 static u8 story_bgm; /* 0x32 is playing; on PAL it reaches 0x33's melody before 0x33 arrives */
 static u16 run_wait, run_gone, vb_part;
 static u8 vb_passed;
+u8 audio_off;
 
 static void sample_start(u8 start);
 
@@ -282,7 +283,7 @@ static void sample_start(u8 start) {
 #endif
   REG(0x9c) = 0x80 << best;
   AUD(best, 6) = SAMPLE_PERIOD;
-  AUD(best, 8) = 56; /* as loud as one operator, see HEADROOM in sounds.py */
+  AUD(best, 8) = audio_off ? 0 : 56; /* as loud as one operator, see HEADROOM in sounds.py */
   next_piece(best);
 #ifndef HOST
   REG(0x96) = 0x8000 | (1 << best);
@@ -344,7 +345,7 @@ static void show(u8 v, struct fm *f) {
   }
 same:
   stage = f->loud + f->twice;
-  AUD(v, 8) = volume[stage < SILENT ? SILENT - stage : 0];
+  AUD(v, 8) = audio_off ? 0 : volume[stage < SILENT ? SILENT - stage : 0];
 }
 
 static void share(void) {
@@ -412,10 +413,18 @@ void audio_command(u8 c) {
   queue_in = n;
 }
 
+/* the notes come back by themselves, see show(); a sample that is playing stays silent */
+void audio_mute(void) {
+  u8 v;
+  audio_off ^= 1;
+  for (v = 0; v < 4; v++) AUD(v, 8) = 0;
+}
+
 void audio_vblank(void) {
   struct fm *f;
   u8 v;
   u16 left, requests = REG(0x1e), ack = 0;
+  if (audio_off & 2) return;
   if (requests & 0x780) {
     for (v = 0; v < 4; v++)
       if (voices[v].sample && requests & 0x80 << v) {

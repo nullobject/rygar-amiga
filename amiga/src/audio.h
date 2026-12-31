@@ -34,5 +34,7 @@ extern u32 white_at;
 void audio_init(void);
 void audio_vblank(void);
 void audio_command(u8 c);
+void audio_mute(void);           /* M: all sound off, or on again */
+extern u8 audio_off;             /* 1: muted, 2: paused, nothing moves on */
 
 #endif
