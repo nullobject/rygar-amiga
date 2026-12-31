@@ -6,7 +6,7 @@ GSTACK	equ	$ff000
 
 	xdef	_start,_vblanks,_key_down,_game_boot,_game_tick_c,_diff_words,_convert,_convert_bob,_convert_strip,_sprite_list,_copy_longs,_blit_sprites,_eight
 	xdef	read_r,sound_out
-	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,__bss_start,_end,_SDA_BASE_
+	xref	_slow_sprite,_find_bob,_main,_audio_vblank,_audio_command,_audio_loud,_audio_paused,__bss_start,_end,_SDA_BASE_
 	ifnd	BENCH
 	xref	_pad_vblank
 	endc
@@ -47,7 +47,17 @@ level3:	movem.l	d0-d2/a0-a1/a4,-(sp)
 	move.b	$dff006,d2
 	not.b	d0
 	ror.b	#1,d0
-	moveq	#0,d1
+	cmp.b	#$37,d0				; M goes down: all sound off, or on again
+	bne.s	.notm
+	eor.b	#56,_audio_loud
+.notm:	cmp.b	#$19,d0				; P goes down: pause, or go on. The voices hold their level without DMA
+	bne.s	.notp
+	move.w	#$800f,d1
+	not.b	_audio_paused
+	beq.s	.dma
+	moveq	#15,d1
+.dma:	move.w	d1,$dff096
+.notp:	moveq	#0,d1
 	move.b	d0,d1
 	and.w	#$7f,d1
 	lea	_key_down,a0
@@ -58,7 +68,10 @@ level3:	movem.l	d0-d2/a0-a1/a4,-(sp)
 	ifnd	BENCH
 	jsr	_pad_vblank			; after the key: what is held in this frame, for a step of the game
 	endc
+	tst.b	_audio_paused
+	bne.s	.held
 	jsr	_audio_vblank
+.held:
 	tst.w	d2
 	bmi.s	.done
 	move.b	$dff006,d0			; already >= 2 full scanlines (~128 us >= 85 us) without PAL 312->0 wrap?

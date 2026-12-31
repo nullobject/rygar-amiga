@@ -86,6 +86,8 @@ countdown is running.
 | Joy Button 2 (pin 9) / `Alt` / `Space` | Jump |
 | `1` / `2` | Start 1-player / 2-player game (or skip story) |
 | `F1` | Open / close Options screen (pauses game cleanly) |
+| `P` | Pause / resume the game and its sound |
+| `M` | Mute / unmute all sound |
 
 By default, Up only aims and climbs so 2-button joysticks and keyboard play
 accurately. For 1-button joysticks, press `F1` (including mid-game) and use

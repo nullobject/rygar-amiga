@@ -1,5 +1,6 @@
 /* Controls, options screen, ROM text patches, and benchmark/rate telemetry (compiled at -Os). */
 #include "engine.h"
+#include "audio.h"
 
 #ifdef BENCH
 /* For tools/bench.py: a play that is the same every time, whatever the speed: two steps a picture, keys and
@@ -206,8 +207,10 @@ u16 inputs(u16 last, u16 gone) {
   while (gone--) s |= pads[(u16)(last - gone) & 15];
   hit = s & ~held;
   held = pads[last & 15];
-  if (hit & KEY_F1) {
-    options();
+  /* P: the interrupt holds the sound, see level3 in start.s, and the game waits here for the next P */
+  if (hit & KEY_F1 || audio_paused) {
+    if (hit & KEY_F1) options();
+    while (audio_paused) ;
     flip = last = pad_at = vblanks;
     pad_was = held = pads[last & 15];
     hit = 0;

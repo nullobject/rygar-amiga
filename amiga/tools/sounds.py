@@ -279,7 +279,7 @@ def main():
     c.append('const struct sample samples[] = {%s};' % ','.join('{%d, %d}' % s for s in samples))
     fn = [w(0x600 + 2 * i) for i in range(12)]
     c.append('const u16 semitone[12] = {%s};' % ','.join(str(round(PAL / 64 / (((n & 0x3ff) * 2. ** ((n >> 10 & 7) - 20)) * sound.RATE) * 16)) for n in fn))
-    c.append('const u8 volume[] = {%s};' % ','.join(str(round(64 * 10 ** (-.75 * a / 20))) for a in range(SILENT + 1)))
+    c.append('const u32 volume_at = %#x;' % place(bytes(round(64 * 10 ** (-.75 * a / 20)) for a in range(SILENT + 2))))
     c.append('const u8 song[] = {%s};' % ','.join(map(str, rom[SONG:SONG_END])))
     open(out + '/sound_data.c', 'w').write('\n'.join(c) + '\n')
     open(out + '/sound_chip.bin', 'wb').write(b''.join(struct.pack('>II', a, len(d)) + d for a, d in chip))
