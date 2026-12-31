@@ -16,7 +16,7 @@ Guidance for coding agents working in `rygar-amiga` — a port of Tecmo's arcade
   - `Makefile` — Main build, run, and check entry point.
   - `src/hw.h` — Hardware register macros, fixed chip RAM memory map, compiler compatibility (`m68k-amigaos-gcc` and `vbcc`).
   - `src/boot.s` — Floppy boot block and AmigaDOS hard-drive launcher (`-DHD`).
-  - `src/start.s` — Entry point (`_start`), Level 3 VBlank/keyboard ISR, and hand-written 68000 hot paths (`_eight`, `_copy_longs`, `_diff_words`, `_blit_sprites`, `_convert`, `_sprite_list`).
+  - `src/start.s` — Entry point (`_start`), Level 3 VBlank/keyboard ISR, and hand-written 68000 hot paths (`_eight`, `_copy_longs`, `_diff_words`, `_blit_sprites`, `_convert`, `_convert_bob`, `_convert_strip`, `_sprite_list`).
   - `src/rt.s`, `src/verify_rt.s` — Two-thread coroutine runtime (`game_start`, `game_tick`, `yield`, `ldir`, `lddr`) for the translated Z80 code.
   - `src/main.c` — OCS rendering engine (dual playfield rings, copper lists, bobs, hardware sprites, HUD, options screen, `-DBENCH` harness).
   - `src/audio.c`, `src/audio.h` — Re-implemented arcade sound driver (9 music + 9 effect tracks at 122 ticks/s) mapped onto 4 Paula voices in VBlank.

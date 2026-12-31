@@ -10,7 +10,7 @@ struct instrument {
   u8 stages, first; /* timbres one after the other, from wave_at[first] */
   u8 frames, release; /* length of env; what the volume loses in a frame, in 1/8 of a step */
   u8 noise;       /* 1: play the boot-filled WHITE_BYTES buffer in white_at */
-  const u8 *env;  /* attenuation by frame, in steps of 0.75 dB; the last one stays */
+  u32 env;        /* attenuation by frame, in steps of 0.75 dB; the last one stays: where it is, among the waves */
   u8 from[4];     /* the frame each stage starts */
 };
 struct piece { u32 at; u16 words; };

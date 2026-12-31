@@ -255,7 +255,7 @@ def main():
         samples.append((first, len(pieces) - first))
         print('sample %04x: %d bytes in %d pieces' % (a, len(x), len(pieces) - first))
     at.update({i: waves(i, q) for i, q in enumerate(ins) if i not in at})
-    silence = place(bytes(2)); wave_at, structs = [], []
+    silence = place(bytes(2)); wave_at, structs, envs = [], [], {}
     for i, q in enumerate(ins):
         first, g = len(wave_at), gain[i]
         wave_at += at[i]
@@ -265,8 +265,10 @@ def main():
         fr = (q['from_'] + [0] * 4)[:4]
         scale = round(4096 * 64 * q['f'] / q['sr']) if q['sr'] else round(4096 * 64 * q['cycles'] / (q['size'] * q['unit']))
         assert scale < 65536, i
-        c.append('static const u8 env%d[] = {%s};' % (i, ','.join(map(str, env))))
-        structs.append('{%d, %d, %d, %d, %d, %d, %d, %d, env%d, {%s}}' % (scale, q['chunk'] // 2, q['levels'], max(1, len(q['waves'])), first, len(env), q['release'], q['noise'], i, ','.join(map(str, fr))))
+        # the envelopes go to the holes too, after all that is played from them: the program has no room
+        key = bytes(int(e) for e in env); key += bytes(len(key) & 1)
+        if key not in envs: envs[key] = place(key)
+        structs.append('{%d, %d, %d, %d, %d, %d, %d, %d, %#x, {%s}}' % (scale, q['chunk'] // 2, q['levels'], max(1, len(q['waves'])), first, len(env), q['release'], q['noise'], envs[key], ','.join(map(str, fr))))
         tag = ', white(8KB)' if q['noise'] else ', noise' if q['noisy'] else ''
         print('%2d: %5.0f Hz x %-3g %4d samples, %d levels, stages at %s, %2d frames, release %d%s' % (i, q['f'], q['unit'], q['size'], q['levels'], q['from_'], len(env), q['release'], tag))
     assert len(wave_at) < 256
