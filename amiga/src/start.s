@@ -383,8 +383,15 @@ _sprite_list:
 	move.l	(sp)+,d2
 	rts
 
-; the 8 pixels at (\2)+ to the bytes of \1, a plane each
+; the 8 pixels at (\2)+ to the bytes of \1, a plane each. Much of a sprite is nothing at all, as is that entry
+; of every table
 left	macro
+	moveq	#0,\1
+	tst.l	(\2)
+	bne.s	.some\@
+	addq.l	#4,\2
+	bra.s	.none\@
+.some\@:
 	moveq	#0,d0
 	move.b	(\2)+,d0
 	add.w	d0,d0
@@ -398,9 +405,13 @@ left	macro
 	lsl.l	#2,\1
 	or.l	(a1,d0.w),\1
 	endr
+.none\@:
 	endm
 ; the same, mirrored
 right	macro
+	moveq	#0,\1
+	tst.l	(\2)
+	beq.s	.none\@
 	moveq	#0,d0
 	move.b	3(\2),d0
 	ror.b	#4,d0
@@ -428,6 +439,7 @@ right	macro
 	add.w	d0,d0
 	lsl.l	#2,\1
 	or.l	(a1,d0.w),\1
+.none\@:
 	addq.l	#4,\2
 	endm
 ; void convert(const u8 *src, const u32 *t, u8 *dst, u32 bpr, u32 mask): see hw.h
