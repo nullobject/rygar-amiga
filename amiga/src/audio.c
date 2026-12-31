@@ -17,6 +17,13 @@
 #endif
 #include "audio.h"
 
+/* an envelope, which sounds.py put among the waves */
+#ifdef HOST
+#define ENV(a) ((const u8 *)mem + (a))
+#else
+#define ENV(a) ((const u8 *)(a))
+#endif
+
 /* ---- FM channels ---- */
 static struct fm {
   u8 on, fresh, cut, effect; /* fresh: started since the last frame; cut: silent at once when off */
@@ -290,7 +297,7 @@ static u8 loudness(struct fm *f) {
   last = f->age;
   if (last >= a) last = a - 1;
   a = f->released >> 3;
-  a += i->env[last];
+  a += ENV(i->env)[last];
   a += f->att;
   if (a < SILENT) return SILENT - a;
   if (!f->on) f->cut = 1; /* it won't come back */
