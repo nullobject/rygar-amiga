@@ -1119,7 +1119,6 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
       bob_pool += 2 * half;
       bob_key[h] = key;
       bob_ptr[h] = d;
-      if (!size) for (y = 0; y < half; y++) ((u16 *)d)[y] = 0;
       if (kind == K_SPR) {
         const u8 *src[64], **p = src;   /* its tiles as convert_bob() takes them */
         for (x = 0; x < tiles; x += 2)
@@ -1133,6 +1132,7 @@ static RARE u16 bob(u16 kind, u16 code, u16 size, u16 colour, u16 flip) {
         const u32 *t = colours(kind, colour);
         const u8 *s = tile8(kind, code);
         u8 *o = d, *m = d + half;
+        for (y = 0; y < half; y++) ((u16 *)d)[y] = 0; /* it writes the left bytes alone */
         for (k = 0; k < 8; k++, s += 4) {
           u32 v = eight(s, t);
           o[0] = v >> 24; o[2] = v >> 16; o[4] = v >> 8;
