@@ -1,5 +1,6 @@
 /* Controls, options screen, ROM text patches, and benchmark/rate telemetry (compiled at -Os). */
 #include "engine.h"
+#include "audio.h"
 
 #ifdef BENCH
 /* For tools/bench.py: a play that is the same every time, whatever the speed: two steps a picture, keys and
