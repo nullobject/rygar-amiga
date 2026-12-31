@@ -774,6 +774,10 @@ static s16 sun_at[2], sun_y;     /* the first of the columns with the sun in eac
 static u8 sun_on, sun_drawn;
 static u8 sun_made;              /* sun_image is right for the colours and sun_y */
 static s16 sun_x[2];
+static s16 mask_at, mask_y;      /* where sun_mask was made for, if it is, and whether the sun is in view there */
+static u8 mask_made, mask_seen;
+static u8 sun_left;              /* planes of the sun that are still to go to the picture */
+static u16 sun_start, sun_shift;
 
 /* macros, as vbcc makes calls of functions as small as these */
 #define tile8(kind, code) (((kind) == K_TEXT ? GFX_CHAR : GFX_SPR) + ((u32)(u16)(code) << 5))
@@ -811,44 +815,95 @@ static SMALL void make_sun(void) {
 /* lines from off to a ring's end */
 static u16 lines_left(u16 off, u16 ring) { return DIVU(ring - off + LINE - 1, LINE); }
 
+/* A plane of the picture's sun: the sun there, the background elsewhere. Its blit goes on while the sprites are
+ * made ready, which is when sprites() asks for the next one */
+static void sun_plane(void) {
+  HW;
+  const u8 *clean = bg.buf[0], *m = sun_mask;
+  u8 *to = sun_buf[back];
+  u16 k = 3 - sun_left, n, lines;
+  const u8 *image = sun_image + k * (SUN_WORDS * 2);
+  u16 d = MULU(k, ROW), from = wrap((u32)sun_start + d), over = 0;
+  sun_left--;
+  d += MODU(sun_at[back] * 2, SUN_RING);
+  if (d >= SUN_RING) d -= SUN_RING;
+  for (lines = SUN_LINES; lines; lines -= n) {
+    u16 left;
+    n = lines;
+    if (from > RING - SUN_RING) { left = lines_left(from, RING); if (n > left) n = left; }
+    left = lines_left(d, SUN_RING);
+    if (n >= left) {                    /* its last line may run over the end */
+      n = left;
+      left = d + (n - 1) * LINE + SUN_WORDS * 2;
+      if (left > SUN_RING) over = left - SUN_RING;
+    }
+    WAIT_BLIT();
+    HR(0x40) = sun_shift << 12 | 0x0f2e;
+    HR(0x42) = 0;
+    HP(0x44) = 0xffffffffUL;
+    HR(0x60) = LINE - SUN_WORDS * 2; HR(0x66) = LINE - SUN_WORDS * 2;
+    HR(0x62) = 0;
+    HR(0x64) = SUN_WORDS * 4;
+    HP(0x50) = (u32)image;
+    HP(0x4c) = (u32)m;
+    HP(0x48) = (u32)(clean + from);
+    HP(0x54) = (u32)(to + d);
+    HR(0x58) = n << 6 | SUN_WORDS;
+    image += MULU(n, SUN_WORDS * 6);
+    m += n * (SUN_WORDS * 2);
+    from += n * LINE; if (from >= RING) from -= RING;
+    d += n * LINE; if (d >= SUN_RING) d -= SUN_RING;
+  }
+  if (over) {
+    WAIT_BLIT();
+    for (n = 0; n < over; n += 2) *(u16 *)(to + n) = *(u16 *)(to + SUN_RING + n);
+  }
+}
+
 static void draw_sun(void) {
   HW;
   const u8 *s = SPRITE_RAM, *clean = bg.buf[0];
   u8 *to = sun_buf[back];
-  u16 on = sunny && (s[0] & 4) && s[3] >> 6 == 3 && s[4] == FIRST, shift, k, n, lines, start, soff, off[3];
-  u8 *m, seen = 0;
+  u16 on = sunny && (s[0] & 4) && s[3] >> 6 == 3 && s[4] == FIRST, shift, k, n, lines, start, off[3];
+  u8 *m;
   s16 c, c0 = bg.x >> 4, at = ((bg.x + SUN_X) >> 4) - 1, was = sun_at[back], lo, hi;
   if (on && (!sun_made || sun_y != bg.y)) { sun_y = bg.y; make_sun(); sun_stale = 1; }
   sun_on = sun_made = on;
   if (!on) return;
-  if (sun_stale) { sun_stale = 0; sun_hi[0] = sun_hi[1] = -1; sun_lo[0] = sun_lo[1] = 0; }
+  if (sun_stale) { sun_stale = 0; mask_made = 0; sun_hi[0] = sun_hi[1] = -1; sun_lo[0] = sun_lo[1] = 0; }
   if (sun_hi[back] >= 0 && sun_x[back] == bg.x) return;
 
-  /* where the background is empty: all three planes set */
+  /* where the background is empty: all three planes set. That stays as it is while the background moves by
+   * less than a column */
   shift = ((u16)bg.x + SUN_X) & 15;
   start = wrap((u32)line_off[bg.y & 255] + at * 2);
-  for (k = 0; k < 3; k++) off[k] = wrap((u32)start + MULU(k, ROW));
-  m = sun_mask;
-  for (lines = SUN_LINES; lines; lines -= n) {
-    n = lines;
-    for (k = 0; k < 3; k++) if (off[k] > RING - SUN_RING) { u16 left = lines_left(off[k], RING); if (n > left) n = left; }
-    WAIT_BLIT();
-    HP(0x40) = 0x0f800000UL;
-    HP(0x44) = 0xffffffffUL;
-    HR(0x60) = LINE - SUN_WORDS * 2; HR(0x62) = LINE - SUN_WORDS * 2; HR(0x64) = LINE - SUN_WORDS * 2;
-    HR(0x66) = 0;
-    HP(0x50) = (u32)(clean + off[0]);
-    HP(0x4c) = (u32)(clean + off[1]);
-    HP(0x48) = (u32)(clean + off[2]);
-    HP(0x54) = (u32)m;
-    HR(0x58) = n << 6 | SUN_WORDS;
-    m += n * (SUN_WORDS * 2);
-    for (k = 0; k < 3; k++) { off[k] += n * LINE; if (off[k] >= RING) off[k] -= RING; }
-    WAIT_BLIT();
-    seen |= !(HR(2) & 0x2000);          /* the blitter wrote something else than zeros */
+  if (!mask_made || mask_at != at || mask_y != bg.y) {
+    u8 seen = 0;
+    mask_at = at; mask_y = bg.y; mask_made = 1;
+    for (k = 0; k < 3; k++) off[k] = wrap((u32)start + MULU(k, ROW));
+    m = sun_mask;
+    for (lines = SUN_LINES; lines; lines -= n) {
+      n = lines;
+      for (k = 0; k < 3; k++) if (off[k] > RING - SUN_RING) { u16 left = lines_left(off[k], RING); if (n > left) n = left; }
+      WAIT_BLIT();
+      HP(0x40) = 0x0f800000UL;
+      HP(0x44) = 0xffffffffUL;
+      HR(0x60) = LINE - SUN_WORDS * 2; HR(0x62) = LINE - SUN_WORDS * 2; HR(0x64) = LINE - SUN_WORDS * 2;
+      HR(0x66) = 0;
+      HP(0x50) = (u32)(clean + off[0]);
+      HP(0x4c) = (u32)(clean + off[1]);
+      HP(0x48) = (u32)(clean + off[2]);
+      HP(0x54) = (u32)m;
+      HR(0x58) = n << 6 | SUN_WORDS;
+      m += n * (SUN_WORDS * 2);
+      for (k = 0; k < 3; k++) { off[k] += n * LINE; if (off[k] >= RING) off[k] -= RING; }
+      WAIT_BLIT();
+      seen |= !(HR(2) & 0x2000);        /* the blitter wrote something else than zeros */
+    }
+    mask_seen = seen;
   }
   /* nowhere: scenery hides all of it, and the background itself can be shown */
-  if (!seen) { sun_on = 0; return; }
+  if (!mask_seen) { sun_on = 0; return; }
   sun_x[back] = bg.x;
   sun_drawn = 1;
   /* columns that came into view, and those with the last sun that this one does not cover */
@@ -877,46 +932,9 @@ static void draw_sun(void) {
   }
   sun_lo[back] = c0; sun_hi[back] = c0 + 16; sun_at[back] = at;
 
-  /* each plane: the sun there, the background elsewhere */
-  soff = MODU(at * 2, SUN_RING);
-  for (k = 0; k < 3; k++) {
-    const u8 *image = sun_image + k * (SUN_WORDS * 2);
-    u16 d = MULU(k, ROW), from = wrap((u32)start + d), over = 0;
-    d += soff;
-    if (d >= SUN_RING) d -= SUN_RING;
-    m = sun_mask;
-    for (lines = SUN_LINES; lines; lines -= n) {
-      u16 left;
-      n = lines;
-      if (from > RING - SUN_RING) { left = lines_left(from, RING); if (n > left) n = left; }
-      left = lines_left(d, SUN_RING);
-      if (n >= left) {                  /* its last line may run over the end */
-        n = left;
-        left = d + (n - 1) * LINE + SUN_WORDS * 2;
-        if (left > SUN_RING) over = left - SUN_RING;
-      }
-      WAIT_BLIT();
-      HR(0x40) = shift << 12 | 0x0f2e;
-      HR(0x42) = 0;
-      HP(0x44) = 0xffffffffUL;
-      HR(0x60) = LINE - SUN_WORDS * 2; HR(0x66) = LINE - SUN_WORDS * 2;
-      HR(0x62) = 0;
-      HR(0x64) = SUN_WORDS * 4;
-      HP(0x50) = (u32)image;
-      HP(0x4c) = (u32)m;
-      HP(0x48) = (u32)(clean + from);
-      HP(0x54) = (u32)(to + d);
-      HR(0x58) = n << 6 | SUN_WORDS;
-      image += MULU(n, SUN_WORDS * 6);
-      m += n * (SUN_WORDS * 2);
-      from += n * LINE; if (from >= RING) from -= RING;
-      d += n * LINE; if (d >= SUN_RING) d -= SUN_RING;
-    }
-    if (over) {
-      WAIT_BLIT();
-      for (n = 0; n < over; n += 2) *(u16 *)(to + n) = *(u16 *)(to + SUN_RING + n);
-    }
-  }
+  sun_start = start; sun_shift = shift;
+  sun_left = 3;
+  sun_plane();
 }
 
 /* converted bobs, by kind, code, colour and flips */
@@ -1284,6 +1302,7 @@ static NOINLINE void sprites(void) {
     seen_bobs.bob[hard[i]] = NBOB * 4;
     hard_sprite(SPR_CODE(s, size), size, s[0] & 3, SPR_X(s), s[4]);
   }
+  if (sun_left) sun_plane();
   while (pairs < 4) {
     u16 *a = spr_data[back] + MULU(pairs, SPR_WORDS);
     a[0] = a[1] = a[SPR_WORDS / 2] = a[SPR_WORDS / 2 + 1] = 0;
@@ -1294,6 +1313,7 @@ static NOINLINE void sprites(void) {
                       FIRST + curtain, (u16)fg.x & 15, fg.y - FIRST, ring_x + 2, {48, 96, 384, 1536}, {2, 2, 4, 8},
                       BACK(dirty), &ndirty[back], FIRST + LINES};
     n = sprite_list(SPRITE_RAM + SLOTS * 8, SLOTS, list);
+    while (sun_left) sun_plane();
     blit_sprites(&q, list, n);
   }
 }
