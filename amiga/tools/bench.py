@@ -8,8 +8,9 @@ usage: bench.py out.txt [--seconds N] [--stop-at N] [--compare old.txt] [--pictu
 
 Rounds count from 0. out.txt gets a line for each picture: round, picture, raster lines for the game, raster lines
 for the drawing, sprites, a sum of the sprite list, lines for each part of the drawing, frames it stayed on the
-screen, a sum of the picture. With --compare the same is printed for old.txt, and only pictures with the same
-sprites in both count.
+screen, and 1 if it is of the game being played: not scenery being put up or coloured again, a fade or a screen
+with much text (with --pictures a sum of the picture instead). The line "in play" counts only those. With --compare
+the same is printed for old.txt, and only pictures with the same sprites in both count.
 
 With --pictures the program makes a sum of all that each picture shows, and of the game's work memory, instead of
 the times: that takes several frames a picture, so play for some 240 seconds to get to the crowds. With --compare
@@ -109,6 +110,12 @@ def show(name, rows):
         ('restoring', 'layers', 'sprites', 'text', 'the rest'))) + '; ' + frames([x[9] for x in rows if x[9]]))
 
 
+def show_play(name, rows):
+    """the pictures that the program marks as play: no scenery put up or coloured again, no fade, not much text"""
+    f = [x[9] for x in rows if len(x) > 10 and x[10] and x[9]]
+    if f: print('%-26s %5d pictures: %s; %d frames lost' % (name, len(f), frames(f), sum(f) - 2 * len(f)))
+
+
 def main():
     a = sys.argv[1:]
     def opt(k, v):
@@ -151,6 +158,7 @@ def main():
         all_rows = [x for r in rounds for x in got[r]]
         show('all, 20 or more', [x for r in rounds for x in busy(got[r])])
         show('all pictures', all_rows)
+        show_play('in play', all_rows)
         if max_lines or min_in_time:
             t = [g + d for g, d, *_ in all_rows]
             avg = sum(t) // max(1, len(t))
@@ -171,6 +179,7 @@ def main():
         print('round %d: the same play for %d of %d pictures' % (r, n, min(len(was[r]), len(got[r]))))
         A += was[r][:n]; B += got[r][:n]
     for name, f in (('20 or more', busy), ('all pictures', list)): show(name + ', before', f(A)); show(name + ', now', f(B))
+    show_play('in play, before', A); show_play('in play, now', B)
 
 
 if __name__ == '__main__': main()
