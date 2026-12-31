@@ -12,11 +12,11 @@
 #define BOB_POOL_END VARS
 
 extern u16 *copper[2];
-extern u16 back, flip;
+extern u16 back, flipped;
 extern u8 *hud;
 
 void flush_bobs(void);
-u16 empty(const u8 *layer);
+u16 empty(const u8 *map);
 
 #if (defined(BENCH) && BENCH <= 1) || (defined(SHOW_RATE) && !defined(BENCH))
 static INLINE u16 now_line(void) {

@@ -33,7 +33,7 @@ else
 CC68K = $(GCC)
 # -fbaserel: variables by way of a4, see start.s. Only main.c needs to be fast
 CFLAGS = -m68000 -Os -fbaserel -fno-strict-aliasing -fomit-frame-pointer -ffreestanding -fno-builtin \
-         -fno-tree-loop-distribute-patterns -Wall -Isrc
+         -fno-tree-loop-distribute-patterns -Wall -Wshadow -Isrc
 build/main.o: CFLAGS += -O2 -fno-gcse
 endif
 
@@ -89,6 +89,9 @@ build/%.o: src/%.c $(wildcard src/*.h) build/defs.stamp
 
 build/%.o: build/%.c $(wildcard src/*.h) build/defs.stamp
 	$(CC68K) $(CFLAGS) $(OPT_$*) $(DEFS) -c -o $@ $<
+
+# main.c includes these
+build/main.o: $(wildcard src/draw/*.c)
 
 # one source with the game in it: most calls are short ones then
 build/start.o: src/start.s src/rt.s $(GAME) build/defs.stamp

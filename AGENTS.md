@@ -18,7 +18,8 @@ Guidance for coding agents working in `rygar-amiga` — a port of Tecmo's arcade
   - `src/boot.s` — Floppy boot block and AmigaDOS hard-drive launcher (`-DHD`).
   - `src/start.s` — Entry point (`_start`), Level 3 VBlank/keyboard ISR, and hand-written 68000 hot paths (`_eight`, `_copy_longs`, `_diff_words`, `_blit_sprites`, `_convert`, `_convert_bob`, `_convert_strip`, `_sprite_list`).
   - `src/rt.s`, `src/verify_rt.s` — Two-thread coroutine runtime (`game_start`, `game_tick`, `yield`, `ldir`, `lddr`) for the translated Z80 code.
-  - `src/main.c` — OCS rendering engine (dual playfield rings, copper lists, bobs, hardware sprites, HUD, options screen, `-DBENCH` harness).
+  - `src/main.c` — OCS rendering engine: the shared state, the palettes that fade, `draw()` and `main()`. It includes the parts in `src/draw/`, so that the compiler sees one program: `colours.c` (arcade colours to pens), `layers.c` (tiles and the playfield rings), `sun.c`, `sprites.c` (bobs and hardware sprites), `text.c` (HUD and text) and `copper.c`.
+  - `src/ui.c` — controls, options screen, ROM text patches and the `-DBENCH` harness.
   - `src/audio.c`, `src/audio.h` — Re-implemented arcade sound driver (9 music + 9 effect tracks at 122 ticks/s) mapped onto 4 Paula voices in VBlank.
   - `src/link.ld` — Linker script pinning `.text`/`.data` at `0x1000` and `.bss` at `0xEC800`.
   - `host/host.c`, `host/host.h` — Native host wrapper for `audio.c` with a software Paula model (used by `checksound.py`).
@@ -27,6 +28,7 @@ Guidance for coding agents working in `rygar-amiga` — a port of Tecmo's arcade
   - `tools/mkadf.py` — Assembles the full chip RAM image, enforces code/BSS size ceilings, builds `build/rygar.adf` and `build/hd/rygar`.
   - `tools/sim.py` — Headless 68000 + minimal OCS simulator (`machine68k`) for side-by-side frame renders and profiling.
   - `tools/bench.py` — Deterministic headless FS-UAE benchmarking and visual checksum comparison (`-DBENCH` / `-DBENCH=2`).
+  - `tools/checkadf.py` — Checks the floppy image and the hard-drive program that `mkadf.py` wrote (run by both workflows).
   - `tools/checksound.py` — Compares `audio.c` tick-for-tick against the arcade sound board, or renders side-by-side WAV files.
 - Untracked / generated directories (all gitignored): `roms/`, `out/`, `build/`, `amiga/build/`.
 
@@ -35,7 +37,7 @@ Guidance for coding agents working in `rygar-amiga` — a port of Tecmo's arcade
 1. **Never commit ROMs or derived artifacts.** `roms/` (MAME `rygar` set) and everything generated from it (`build/`, `out/`, `amiga/build/`, translated assembly, graphics, audio, disk images) must stay out of git.
 2. **Target machine:** Stock PAL Amiga 500 (OCS), **1 MB Chip RAM, 0 Slow/Fast RAM**, Kickstart 1.3. Runs at 25 pictures/sec (2 arcade ticks per picture; budget is **626 raster lines per picture**).
 3. **Strict memory map & size ceilings** (see `amiga/src/hw.h`, `amiga/src/link.ld`, `amiga/tools/mkadf.py`):
-   - `0x01000`–`0x1FFFF`: Program code + data (**124 KB hard limit**; `mkadf.py` fails if exceeded and prints remaining bytes; `_text_end`..`0x20000` is also reused at runtime for `pair_tab`).
+   - `0x01000`–`0x1FFFF`: Program code + data (**124 KB hard limit**; `mkadf.py` fails if exceeded and prints remaining bytes; `_text_end`..`0x20000` is also reused at runtime for one table of `text_pair`).
    - `0x20000`–`0x27FFF`: Banked Z80 ROM.
    - `0x28000`–`0x37FFF`: Fixed Z80 ROM (`IMAGE = 0x30000` is the midpoint so signed 16-bit offsets `n(a4)` address the full 64 KB Z80 space).
    - `0x38000`–`0x9FFFF`: Arcade graphics ROMs (`char`, `fg`, `bg`, `spr`).
@@ -49,8 +51,8 @@ Guidance for coding agents working in `rygar-amiga` — a port of Tecmo's arcade
    - Translated Z80 register ABI (`tools/transz80.py`): `d0.b`=A, `d1.w`=BC, `d2.w`=DE, `d3.w`=HL, `d6.w`=saved flags, `a2`/`a3`=IX/IY pointers into `IMAGE`, `a4`=`IMAGE` (`0x30000`), `a5`=banked ROM base.
    - Custom hardware registers (`HR`/`HP`) are write-only — never chain assignments like `HR(a) = HR(b) = v`.
    - Blitter nasty (`NASTY(1)`) is only enabled while the CPU is actively waiting on the blitter (`WAIT_BLIT()`).
-   - Keep `amiga/src/main.c` and `amiga/src/start.s` struct layouts and calling conventions strictly aligned (e.g., `struct quick`, `_eight`, `_blit_sprites`, `_convert`).
-6. **No performance regressions:** Changes to `main.c` or `start.s` should be measured with `amiga/tools/bench.py` against a baseline. Slowdowns in crowded fights are not acceptable.
+   - Keep `amiga/src/main.c`, `amiga/src/draw/` and `amiga/src/start.s` struct layouts and calling conventions strictly aligned (e.g., `struct quick`, `_eight`, `_blit_sprites`, `_convert`).
+6. **No performance regressions:** Changes to `main.c`, `draw/` or `start.s` should be measured with `amiga/tools/bench.py` against a baseline. Slowdowns in crowded fights are not acceptable.
 
 ## Build & Run Commands
 
@@ -62,7 +64,7 @@ make                  # Build build/rygar.adf and build/hd/rygar (first run take
 make adf              # Build only build/rygar.adf
 make run              # Build and launch in fs-uae from hard drive (build/hd)
 make run-adf          # Build and boot floppy in fs-uae
-make check            # Run check-game and check-sound
+make check            # Run check-game, check-sound, check-input and check-engine
 make clean            # Clean amiga/build and ../build/game68k.s (keeps ../out/samples)
 make help             # List targets and active compiler
 ```

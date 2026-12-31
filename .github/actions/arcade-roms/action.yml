@@ -1,0 +1,36 @@
+name: Arcade ROMs
+description: Fetches the zipped MAME set rygar and puts its files in roms/
+inputs:
+  url:
+    description: Where the zip is
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fetch and unpack arcade ROMs
+      env:
+        RYGAR_ROMS_URL: ${{ inputs.url }}
+      shell: bash
+      run: |
+        if [ -z "$RYGAR_ROMS_URL" ]; then
+          echo "::error::No URL for the ROMs: is the secret RYGAR_ROMS_URL set?"
+          exit 1
+        fi
+
+        TMP_DIR="$(mktemp -d)"
+        trap 'rm -rf "$TMP_DIR"' EXIT
+
+        curl -fsSL -o "$TMP_DIR/roms.zip" "$RYGAR_ROMS_URL"
+        mkdir -p "$TMP_DIR/extract" roms
+        unzip -q "$TMP_DIR/roms.zip" -d "$TMP_DIR/extract"
+
+        REQUIRED="5.5p cpu_1f.bin cpu_4h.bin cpu_5j.bin cpu_5m.bin cpu_8k.bin vid_6b.bin vid_6c.bin vid_6e.bin vid_6f.bin vid_6g.bin vid_6h.bin vid_6j.bin vid_6k.bin vid_6l.bin vid_6n.bin vid_6o.bin vid_6p.bin"
+        for f in $REQUIRED; do
+          FOUND="$(find "$TMP_DIR/extract" -type f -name "$f" | head -n 1)"
+          if [ -z "$FOUND" ]; then
+            echo "::error::Missing required ROM file: $f"
+            exit 1
+          fi
+          cp "$FOUND" "roms/$f"
+        done
+        echo "Verified all 18 ROM files in roms/"

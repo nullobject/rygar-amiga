@@ -43,7 +43,7 @@ void bench_report(void) {
   bench_word(bench_game); bench_word(bench_draw); bench_word(n); bench_word(sum);
   for (i = 0; i < 5; i++) { bench_word(i < bench_nlaps ? bench_laps[i] : 0); bench_laps[i] = 0; }
   bench_nlaps = 0;
-  bench_word(flip);                     /* when the picture before this one went up */
+  bench_word(flipped);                     /* when the picture before this one went up */
   bench_word(bench_picture);
   if (bench_at == bench_kept + BENCH_KEEP * 11) bench_send();
 }
@@ -169,9 +169,8 @@ static void options(void) {
 
 /* No coins here: fire starts a game, and goes on with it when it is over. The arcade program still wants a credit
  * (C03A) and the start button, and gets them */
-#define CREDITS (*Z80(0xc03a))
-static u16 attract(void) { return !(*Z80(0xc029) & 1) || *Z80(0xc02e) & 0x20; } /* title, scores, story or demo */
-static u16 story(void) { return !(*Z80(0xc029) & 1) && !empty(BG_RAM) && empty(FG_RAM); }
+static u16 attract(void) { return !IN_GAME || IN_DEMO; } /* title, scores, story or demo */
+static u16 story(void) { return !IN_GAME && !empty(BG_RAM) && empty(FG_RAM); }
 
 /* until the game takes the credit and begins the story: nothing is drawn while it would ask for start */
 static void start_game(u16 two) {
@@ -211,7 +210,7 @@ u16 inputs(u16 last, u16 gone) {
   if (hit & KEY_F1 || audio_paused) {
     if (hit & KEY_F1) options();
     while (audio_paused) ;
-    flip = last = pad_at = vblanks;
+    flipped = last = pad_at = vblanks;
     pad_was = held = pads[last & 15];
     hit = 0;
   }
@@ -261,12 +260,12 @@ void pad(u16 now, u16 left) {
  * TEST_BG are where its maps are, streams() in fuzz68k.py), and nothing hurts */
 void test_round(void) {
   static u16 steps;
-  if (!(*Z80(0xc029) & 1)) { steps = 0; return; }
-  *Z80(0xc0a0) = 5;
+  if (!IN_GAME) { steps = 0; return; }
+  LIVES_1P = 5;
   if (steps < 400) { steps++; return; }
-  *Z80(0xc0ee) = 4;
+  POWERS_1P = 4;
   if (steps++ == 400) {
-    *Z80(0xc104) = TEST_ROUND - 1;
+    ROUND_1P = TEST_ROUND - 1;
     *Z80(0xc107) = TEST_FG & 255; *Z80(0xc108) = TEST_FG >> 8;
     *Z80(0xc137) = TEST_BG & 255; *Z80(0xc138) = TEST_BG >> 8;
   }

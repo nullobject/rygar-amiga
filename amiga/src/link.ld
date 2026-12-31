@@ -4,7 +4,7 @@ SECTIONS {
   . = 0x1000;
   .text : { build/start.o(code) *(CODE code) *(DATA data) *(.text) *(.data) }
   . = ALIGN(4);
-  _text_end = .; /* pair_tab takes what is left, see main.c */
+  _text_end = .; /* a table of text_pair takes what is left if it fits, see main.c */
   . = 0xec800;
   .bss (NOLOAD) : {
     __bss_start = .;

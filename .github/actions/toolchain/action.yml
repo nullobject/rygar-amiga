@@ -1,0 +1,38 @@
+name: Amiga toolchain
+description: Installs the AmigaPorts m68k-amigaos-gcc release (GCC, vbcc, vasm, vlink), cached, and puts it on the PATH
+inputs:
+  version:
+    description: The release's tag
+    required: false
+    default: v16.2-rc29
+runs:
+  using: composite
+  steps:
+    - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
+      id: cache-gcc
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/opt/m68k-amigaos-gcc
+        key: m68k-amigaos-gcc-${{ inputs.version }}-x86_64-linux
+
+    - name: Install AmigaPorts m68k-amigaos-gcc toolchain
+      if: steps.cache-gcc.outputs.cache-hit != 'true'
+      env:
+        TOOLCHAIN_VERSION: ${{ inputs.version }}
+      shell: bash
+      run: |
+        VER_STRIPPED="${TOOLCHAIN_VERSION#v}"
+        URL="https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/${TOOLCHAIN_VERSION}/m68k-amigaos-gcc-${VER_STRIPPED}-x86_64-linux.tar.xz"
+        mkdir -p "$HOME/.local/opt/m68k-amigaos-gcc"
+        curl -fsSL "$URL" | tar -xJ -C "$HOME/.local/opt/m68k-amigaos-gcc" --strip-components=1
+
+    - name: Verify toolchain
+      shell: bash
+      run: |
+        SDK="$HOME/.local/opt/m68k-amigaos-gcc"
+        TOOLBIN="$SDK/bin"
+        sed -i "s|/home/runner/m68k-amigaos-gcc-16.2|$SDK|g" "$TOOLBIN/kick13.config" "$TOOLBIN/vc.config"
+        echo "$TOOLBIN" >> "$GITHUB_PATH"
+        "$TOOLBIN/m68k-amigaos-gcc" --version
+        "$TOOLBIN/vasmm68k_mot" -h 2>&1 | sed -n '1,3p' || true
+        "$TOOLBIN/vlink" -h 2>&1 | sed -n '1,2p' || true

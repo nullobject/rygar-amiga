@@ -7,12 +7,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
-env:
-  TOOLCHAIN_VERSION: v16.2-rc29
 
 jobs:
   test:
@@ -63,55 +63,15 @@ jobs:
           sudo apt-get install -y -qq fs-uae socat xvfb libgl1-mesa-dri
           fs-uae --version
 
-      - name: Cache AmigaPorts m68k-amigaos-gcc toolchain
+      - name: Install Amiga toolchain
         if: steps.secrets.outputs.has_roms == 'true'
-        id: cache-gcc
-        uses: actions/cache@v6
+        uses: ./.github/actions/toolchain
+
+      - name: Fetch arcade ROMs
+        if: steps.secrets.outputs.has_roms == 'true'
+        uses: ./.github/actions/arcade-roms
         with:
-          path: ~/.local/opt/m68k-amigaos-gcc
-          key: m68k-amigaos-gcc-${{ env.TOOLCHAIN_VERSION }}-x86_64-linux
-
-      - name: Install AmigaPorts m68k-amigaos-gcc toolchain
-        if: steps.secrets.outputs.has_roms == 'true' && steps.cache-gcc.outputs.cache-hit != 'true'
-        run: |
-          VER_STRIPPED="${TOOLCHAIN_VERSION#v}"
-          URL="https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/download/${TOOLCHAIN_VERSION}/m68k-amigaos-gcc-${VER_STRIPPED}-x86_64-linux.tar.xz"
-          mkdir -p "$HOME/.local/opt/m68k-amigaos-gcc"
-          curl -fsSL "$URL" | tar -xJ -C "$HOME/.local/opt/m68k-amigaos-gcc" --strip-components=1
-
-      - name: Verify toolchain
-        if: steps.secrets.outputs.has_roms == 'true'
-        run: |
-          SDK="$HOME/.local/opt/m68k-amigaos-gcc"
-          TOOLBIN="$SDK/bin"
-          sed -i "s|/home/runner/m68k-amigaos-gcc-16.2|$SDK|g" "$TOOLBIN/kick13.config" "$TOOLBIN/vc.config"
-          echo "$TOOLBIN" >> "$GITHUB_PATH"
-          "$TOOLBIN/m68k-amigaos-gcc" --version
-          "$TOOLBIN/vasmm68k_mot" -h 2>&1 | sed -n '1,3p' || true
-          "$TOOLBIN/vlink" -h 2>&1 | sed -n '1,2p' || true
-
-      - name: Fetch and unpack arcade ROMs
-        if: steps.secrets.outputs.has_roms == 'true'
-        env:
-          RYGAR_ROMS_URL: ${{ secrets.RYGAR_ROMS_URL }}
-        run: |
-          TMP_DIR="$(mktemp -d)"
-          trap 'rm -rf "$TMP_DIR"' EXIT
-
-          curl -fsSL -o "$TMP_DIR/roms.zip" "$RYGAR_ROMS_URL"
-          mkdir -p "$TMP_DIR/extract" roms
-          unzip -q "$TMP_DIR/roms.zip" -d "$TMP_DIR/extract"
-
-          REQUIRED="5.5p cpu_1f.bin cpu_4h.bin cpu_5j.bin cpu_5m.bin cpu_8k.bin vid_6b.bin vid_6c.bin vid_6e.bin vid_6f.bin vid_6g.bin vid_6h.bin vid_6j.bin vid_6k.bin vid_6l.bin vid_6n.bin vid_6o.bin vid_6p.bin"
-          for f in $REQUIRED; do
-            FOUND="$(find "$TMP_DIR/extract" -type f -name "$f" | head -n 1)"
-            if [ -z "$FOUND" ]; then
-              echo "::error::Missing required ROM file: $f"
-              exit 1
-            fi
-            cp "$FOUND" "roms/$f"
-          done
-          echo "Verified all 18 ROM files in roms/"
+          url: ${{ secrets.RYGAR_ROMS_URL }}
 
       - name: Fetch Kickstart 1.3 ROM
         if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'
@@ -142,54 +102,7 @@ jobs:
 
       - name: Verify ADF bootblock and Amiga executable hunks
         if: steps.secrets.outputs.has_roms == 'true'
-        run: |
-          python3 - <<'PY'
-          import struct
-
-          adf = open("amiga/build/rygar.adf", "rb").read()
-          assert len(adf) == 901120, f"rygar.adf: expected 901120 bytes, got {len(adf)}"
-          assert adf[:4] == b"DOS\x00", f"rygar.adf: bad DOS header {adf[:4]!r}"
-          s = 0
-          for i in range(0, 1024, 4):
-              s += int.from_bytes(adf[i:i + 4], "big")
-              s = (s & 0xFFFFFFFF) + (s >> 32)
-          assert s == 0xFFFFFFFF, f"rygar.adf: bad bootblock checksum {s:#010x}"
-          print(f"amiga/build/rygar.adf: {len(adf)} bytes, DOS0 bootblock checksum valid")
-
-          path = "amiga/build/hd/rygar"
-          data = open(path, "rb").read()
-          hdr, nstr, nhunks, first, last = struct.unpack(">5I", data[:20])
-          assert hdr == 0x3F3, f"{path}: bad HUNK_HEADER {hdr:#x}"
-          sizes = struct.unpack(f">{nhunks}I", data[20:20 + 4 * nhunks])
-          chips = [(i, (sz & 0x3FFFFFFF) * 4) for i, sz in enumerate(sizes) if sz & 0x40000000]
-          print(f"{path}: {len(data)} bytes, {nhunks} hunks, CHIP hunks={chips}")
-          assert nhunks == 2 and len(chips) == 1 and chips[0][0] == 1, (
-              f"{path}: expected 2 hunks with hunk 1 MEMF_CHIP, got {nhunks} hunks, chips={chips}"
-          )
-          pos = 20 + 4 * nhunks
-          htype, hlen = struct.unpack(">2I", data[pos:pos + 8])
-          pos += 8 + hlen * 4
-          assert htype == 0x3E9
-          while True:
-              tag = struct.unpack(">I", data[pos:pos + 4])[0]
-              pos += 4
-              if tag == 0x3F2:
-                  break
-              if tag == 0x3EC:
-                  while True:
-                      cnt = struct.unpack(">I", data[pos:pos + 4])[0]
-                      pos += 4
-                      if cnt == 0:
-                          break
-                      pos += 4 + cnt * 4
-              else:
-                  raise AssertionError(f"unexpected hunk tag {tag:#x}")
-          htype1, hlen1 = struct.unpack(">2I", data[pos:pos + 8])
-          pos += 8
-          assert htype1 == 0x3EA and data[pos:pos + hlen1 * 4] == adf[1024:1024 + hlen1 * 4], (
-              f"{path}: Hunk 1 payload does not match rygar.adf image"
-          )
-          PY
+        run: python3 -I amiga/tools/checkadf.py amiga/build/rygar.adf amiga/build/hd/rygar
 
       - name: Run FS-UAE 1 MB Chip-only A500 benchmark & regression gate
         if: steps.secrets.outputs.has_roms == 'true' && steps.secrets.outputs.has_kick == 'true'

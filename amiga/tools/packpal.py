@@ -29,6 +29,6 @@ put = lambda name, v: print('const unsigned short %s[] = {%s};' % (name, ','.joi
 put('set_bob', bobs)
 put('fg_last', last)
 print('const unsigned char set_rows[] = {%s};' % ','.join(map(str, index)))
-put('rows', sum(rows, []))
+put('bg_rows', sum(rows, []))
 put('hud_pens', w[SETS * SET:][:16])
 print('const unsigned long sky_sets = %d;' % sum(1 << n for n in w[SETS * SET + 16:-1]))

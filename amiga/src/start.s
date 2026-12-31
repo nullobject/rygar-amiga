@@ -203,7 +203,7 @@ _diff_words:
 .end:	movem.l	(sp)+,d2-d3/a2-a3
 	rts
 
-; void blit_sprites(const struct quick *q, const u8 **list, u32 n): see struct quick in main.c
+; void blit_sprites(const struct quick *q, const u8 **list, u32 n): see struct quick in draw/sprites.c
 _blit_sprites:
 	movem.l	d2-d7/a2-a6,-(sp)
 	movem.l	48(sp),d5-d7
