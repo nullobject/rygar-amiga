@@ -20,7 +20,7 @@ extern const u8 song[];              /* the sound ROM from SONG up: tables and t
 extern const struct instrument instruments[];
 extern const u32 wave_at[];          /* by stage, then level */
 extern const u16 semitone[12];
-extern const u8 volume[];            /* Paula's, by attenuation */
+extern const u32 volume_at;          /* Paula's volumes, by attenuation: where they are, among the waves */
 extern const struct piece pieces[];  /* of the samples */
 extern const struct sample samples[];
 #define SONG 0x600
@@ -34,7 +34,8 @@ extern u32 white_at;
 void audio_init(void);
 void audio_vblank(void);
 void audio_command(u8 c);
-void audio_mute(void);           /* M: all sound off, or on again */
-extern u8 audio_off;             /* 1: muted, 2: paused, nothing moves on */
+/* the keys P and M, see level3 in start.s */
+extern volatile u8 audio_paused;     /* nothing moves on, the voices' DMA is off */
+extern u8 audio_loud;                /* the volume of a sample; 0: all is silent */
 
 #endif

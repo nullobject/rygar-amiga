@@ -88,7 +88,7 @@ void show_times(void) {
 /* A second button, Alt and space jump. The options can make up on the joystick jump too, for joysticks with one
  * button; it's off at first, as up also aims the weapon */
 static u8 up_jumps;
-enum { SIDEWAYS = 3, UP = 8, FIRE = 16, JUMP = 32, KEY_F1 = 64, KEY_1 = 128, KEY_2 = 256, KEY_P = 512, KEY_M = 1024 };
+enum { SIDEWAYS = 3, UP = 8, FIRE = 16, JUMP = 32, KEY_F1 = 64, KEY_1 = 128, KEY_2 = 256 };
 
 /* what is held now: the arcade's joystick in bits 0 to 3, and the above */
 static u16 controls(void) {
@@ -102,8 +102,6 @@ static u16 controls(void) {
   if (key_down[0x50]) s |= KEY_F1;
   if (key_down[1]) s |= KEY_1;
   if (key_down[2]) s |= KEY_2;
-  if (key_down[0x19]) s |= KEY_P;
-  if (key_down[0x37]) s |= KEY_M;
   return s;
 }
 
@@ -169,17 +167,6 @@ static void options(void) {
   REG(0x96) = 0x8020;
 }
 
-/* P: the game and its sound stand still until P is let go and pushed again. With their DMA off the voices hold
- * their level; back on, each starts its wave again */
-static void pause(void) {
-  audio_off |= 2;
-  REG(0x96) = 0x000f;
-  while (key_down[0x19]) ;
-  while (!key_down[0x19]) ;
-  REG(0x96) = 0x800f;
-  audio_off &= 1;
-}
-
 /* No coins here: fire starts a game, and goes on with it when it is over. The arcade program still wants a credit
  * (C03A) and the start button, and gets them */
 #define CREDITS (*Z80(0xc03a))
@@ -220,9 +207,10 @@ u16 inputs(u16 last, u16 gone) {
   while (gone--) s |= pads[(u16)(last - gone) & 15];
   hit = s & ~held;
   held = pads[last & 15];
-  if (hit & KEY_M) audio_mute();
-  if (hit & (KEY_F1 | KEY_P)) {
-    if (hit & KEY_F1) options(); else pause();
+  /* P: the interrupt holds the sound, see level3 in start.s, and the game waits here for the next P */
+  if (hit & KEY_F1 || audio_paused) {
+    if (hit & KEY_F1) options();
+    while (audio_paused) ;
     flip = last = pad_at = vblanks;
     pad_was = held = pads[last & 15];
     hit = 0;
