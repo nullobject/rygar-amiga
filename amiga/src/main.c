@@ -1352,6 +1352,9 @@ static SMALL void mark_hud(const u8 *s, s16 more) {
   if (!(s[0] & 4)) return;
   x0 = SPR_X(s); x1 = x0 + (8 << (s[2] & 3)) - 1;
   y = SPR_Y(s); y1 = y + (8 << (s[2] & 3)) - 1;
+  /* one that reaches into the playfield ends at its edge: drawing the rest here, a pixel at a time, costs a third
+   * of a picture. Only those that are in the HUD's rows altogether are drawn into it */
+  if (y < FIRST + LINES && y1 >= FIRST) return;
   for (y >>= 3, y1 >>= 3; y <= y1; y++) {
     r = hud_row(y);
     if (r >= 0) for (x = x0 >> 3; x <= x1 >> 3; x++) if (x >= 0 && x < 32) { hud_dirty[r][x] = 1; hud_cover[r][x] += more; }
@@ -1405,6 +1408,8 @@ static NOINLINE void draw_hud_cell(u16 r, u16 c) {
     s16 dx = c * 8 - SPR_X(q), dy = row * 8 - SPR_Y(q), x0, x1, y1;
     const u32 *own;
     if (!(q[0] & 4) || dx <= -8 || dy <= -8 || dx >= (s16)h || dy >= (s16)h) continue;
+    y1 = SPR_Y(q);
+    if (y1 < FIRST + LINES && y1 + (s16)h > FIRST) continue; /* as in mark_hud() */
     code = SPR_CODE(q, size);
     own = colours(K_HUDSPR, q[3] & 15);
     x0 = dx < 0 ? -dx : 0; x1 = (s16)h - dx < 8 ? (s16)h - dx : 8;
