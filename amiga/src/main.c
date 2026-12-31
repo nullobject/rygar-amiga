@@ -776,7 +776,11 @@ static u8 sun_on, sun_drawn;
 static u8 sun_made;              /* sun_image is right for the colours and sun_y */
 static s16 sun_x[2];
 static s16 mask_at, mask_y;      /* where sun_mask was made for, if it is, and whether the sun is in view there */
-static u8 mask_made, mask_seen;
+static u8 mask_made;
+static u8 mask_first, mask_lines; /* the lines of it that aren't empty: none if scenery hides all of the sun */
+static u8 sun_whole[2];          /* the picture's buffer has a sun from another mask: all lines are drawn again */
+static u8 sun_first, sun_lines;  /* the lines that go to this picture */
+static u8 sun_skip;              /* 2 to leave out the first word, which a sun from the same mask never is in */
 static u8 sun_left;              /* planes of the sun that are still to go to the picture */
 static u16 sun_start, sun_shift;
 
@@ -823,12 +827,14 @@ static void sun_plane(void) {
   const u8 *clean = bg.buf[0], *m = sun_mask;
   u8 *to = sun_buf[back];
   u16 k = 3 - sun_left, n, lines;
-  const u8 *image = sun_image + k * (SUN_WORDS * 2);
-  u16 d = MULU(k, ROW), from = wrap((u32)sun_start + d), over = 0;
+  /* the image's first word is empty, and stays so when shifted: 7 words a line, unless that word has the last sun */
+  u16 skip = sun_skip;
+  const u8 *image = sun_image + k * (SUN_WORDS * 2) + skip + MULU(sun_first, SUN_WORDS * 6);
+  u16 d = MULU(k, ROW) + MULU(sun_first, LINE), from = wrap((u32)sun_start + d), over = 0;
   sun_left--;
-  d += MODU(sun_at[back] * 2, SUN_RING);
-  if (d >= SUN_RING) d -= SUN_RING;
-  for (lines = SUN_LINES; lines; lines -= n) {
+  m += skip + sun_first * (SUN_WORDS * 2);
+  d = MODU(d + MODU(sun_at[back] * 2, SUN_RING), SUN_RING);
+  for (lines = sun_lines; lines; lines -= n) {
     u16 left;
     n = lines;
     if (from > RING - SUN_RING) { left = lines_left(from, RING); if (n > left) n = left; }
@@ -842,14 +848,14 @@ static void sun_plane(void) {
     HR(0x40) = sun_shift << 12 | 0x0f2e;
     HR(0x42) = 0;
     HP(0x44) = 0xffffffffUL;
-    HR(0x60) = LINE - SUN_WORDS * 2; HR(0x66) = LINE - SUN_WORDS * 2;
-    HR(0x62) = 0;
-    HR(0x64) = SUN_WORDS * 4;
+    HR(0x60) = LINE - SUN_WORDS * 2 + skip; HR(0x66) = LINE - SUN_WORDS * 2 + skip;
+    HR(0x62) = skip;
+    HR(0x64) = SUN_WORDS * 4 + skip;
     HP(0x50) = (u32)image;
     HP(0x4c) = (u32)m;
-    HP(0x48) = (u32)(clean + from);
-    HP(0x54) = (u32)(to + d);
-    HR(0x58) = n << 6 | SUN_WORDS;
+    HP(0x48) = (u32)(clean + from + skip);
+    HP(0x54) = (u32)(to + d + skip);
+    HR(0x58) = n << 6 | (SUN_WORDS - (skip >> 1));
     image += MULU(n, SUN_WORDS * 6);
     m += n * (SUN_WORDS * 2);
     from += n * LINE; if (from >= RING) from -= RING;
@@ -879,7 +885,6 @@ static void draw_sun(void) {
   shift = ((u16)bg.x + SUN_X) & 15;
   start = wrap((u32)line_off[bg.y & 255] + at * 2);
   if (!mask_made || mask_at != at || mask_y != bg.y) {
-    u8 seen = 0;
     mask_at = at; mask_y = bg.y; mask_made = 1;
     for (k = 0; k < 3; k++) off[k] = wrap((u32)start + MULU(k, ROW));
     m = sun_mask;
@@ -898,13 +903,20 @@ static void draw_sun(void) {
       HR(0x58) = n << 6 | SUN_WORDS;
       m += n * (SUN_WORDS * 2);
       for (k = 0; k < 3; k++) { off[k] += n * LINE; if (off[k] >= RING) off[k] -= RING; }
-      wait_blit();
-      seen |= !(HR(2) & 0x2000);        /* the blitter wrote something else than zeros */
     }
-    mask_seen = seen;
+    wait_blit();
+    {                                   /* the lines that are empty stay as they are */
+      const u32 *q = (const u32 *)sun_mask;
+      for (k = 0; k < SUN_LINES && !(q[0] | q[1] | q[2] | q[3]); k++) q += 4;
+      mask_first = k;
+      q = (const u32 *)sun_mask + SUN_LINES * 4;
+      for (n = SUN_LINES; n > k && (q -= 4, !(q[0] | q[1] | q[2] | q[3])); n--) ;
+      mask_lines = n - k;
+    }
+    sun_whole[0] = sun_whole[1] = 1;
   }
   /* nowhere: scenery hides all of it, and the background itself can be shown */
-  if (!mask_seen) { sun_on = 0; return; }
+  if (!mask_lines) { sun_on = 0; return; }
   sun_x[back] = bg.x;
   sun_drawn = 1;
   /* columns that came into view, and those with the last sun that this one does not cover */
@@ -934,6 +946,8 @@ static void draw_sun(void) {
   sun_lo[back] = c0; sun_hi[back] = c0 + 16; sun_at[back] = at;
 
   sun_start = start; sun_shift = shift;
+  sun_first = mask_first; sun_lines = mask_lines; sun_skip = 2;
+  if (sun_whole[back]) { sun_whole[back] = 0; sun_first = sun_skip = 0; sun_lines = SUN_LINES; }
   sun_left = 3;
   sun_plane();
 }
