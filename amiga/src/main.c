@@ -419,6 +419,7 @@ static void draw_cell(layer *l, u16 i, s16 c) {
 }
 
 static u8 sun_stale;              /* the background changed under the sun */
+static u8 sun_on, mask_made;      /* the sun is in the picture; sun_mask is right for mask_at and mask_y */
 static s16 sun_lo[2], sun_hi[2]; /* the columns its buffers have */
 
 /* The game jumped to other scenery, which takes most of a second to draw: the picture on the screen stays as it
@@ -429,8 +430,11 @@ static u8 unseen;
 #define NO_PART 0x7fff
 static void draw_column(layer *l, s16 c) {
   u16 i, sb;
-  if (l->bg)
+  if (l->bg) {
+    /* while scenery hides the sun it has no columns: its mask is made again, as this one may show the sky */
+    if (!sun_on) mask_made = 0;
     for (sb = 0; sb < 2; sb++) if (c >= sun_lo[sb] && c <= sun_hi[sb]) sun_stale = 1;
+  }
   /* into the last bitmap, the clean one of the foreground, and from there to the others */
   for (i = (l->part == c ? l->cells << 5 : 0) | (c & 31); i < 512; i += 32) draw_cell(l, i, c);
   l->part = NO_PART;
@@ -772,11 +776,10 @@ static void late_tiles(void) {
 extern __far u8 text_end[];      /* free memory after the program */
 static u8 *sun_buf[2], *sun_image, *sun_mask;
 static s16 sun_at[2], sun_y;     /* the first of the columns with the sun in each buffer */
-static u8 sun_on, sun_drawn;
+static u8 sun_drawn;
 static u8 sun_made;              /* sun_image is right for the colours and sun_y */
 static s16 sun_x[2];
 static s16 mask_at, mask_y;      /* where sun_mask was made for, if it is, and whether the sun is in view there */
-static u8 mask_made;
 static u8 mask_first, mask_lines; /* the lines of it that aren't empty: none if scenery hides all of the sun */
 static u8 sun_whole[2];          /* the picture's buffer has a sun from another mask: all lines are drawn again */
 static u8 sun_first, sun_lines;  /* the lines that go to this picture */
